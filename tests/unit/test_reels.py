@@ -20,6 +20,7 @@ from ai_security_monitor.presentation.api.routers.reels import (
     _compute_time_ago,
     _extract_bullets,
     _format_reel_card,
+    _is_offtopic_noise,
 )
 
 
@@ -60,8 +61,8 @@ def test_extract_bullets_from_analysis():
     }
     bullets = _extract_bullets(entry)
     assert len(bullets) <= 3
-    assert "PagedAttention" in bullets[0]
-    assert "Deploy in production" in bullets[1]
+    assert any("PagedAttention" in b for b in bullets)
+    assert any("Deploy in production" in b for b in bullets)
 
 
 def test_format_reel_card():
@@ -215,3 +216,32 @@ async def test_reels_static_page():
         resp_slash = await client.get("/reels/")
         assert resp_slash.status_code == 200
         assert "Reels Radar" in resp_slash.text
+
+
+def test_reels_filters_boilerplate_and_offtopic_noise():
+    noisy_politics = {
+        "title": "Australian state election provides 'dry run' for federal contest",
+        "summary": "Voters head to the polls this Saturday.",
+        "category": "ai_tech",
+    }
+    assert _is_offtopic_noise(noisy_politics) is True
+
+    valid_ai = {
+        "title": "NVIDIA TensorRT-LLM v1.3.0 adds DeepSeek-V4 support",
+        "summary": "Kernel optimizations for Blackwell GPUs.",
+        "category": "ai_tech",
+    }
+    assert _is_offtopic_noise(valid_ai) is False
+
+    boilerplate_entry = {
+        "title": "vLLM v0.7.0",
+        "summary": "PagedAttention kernel lowers KV cache fragmentation by 40%.",
+        "analysis": {
+            "capability_summary": "Ecosystem Footprint: Universal integration across standard Python / GPU environments.",
+            "actionable_insight": "Integration Guide: Deployable via standard container runtimes, Hugging Face, or local inference engines.",
+            "affected_ecosystem": ["General AI Stack", "vLLM"],
+        },
+    }
+    bullets = _extract_bullets(boilerplate_entry)
+    assert any("PagedAttention" in b for b in bullets)
+    assert all("Universal integration across standard Python" not in b for b in bullets)

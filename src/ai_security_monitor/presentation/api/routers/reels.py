@@ -5,8 +5,10 @@ Reels API router — high-velocity, card-ready intelligence deck for silent, one
 from __future__ import annotations
 
 import re
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -30,10 +32,40 @@ logger = get_logger(__name__)
 
 reels_router = APIRouter(prefix="/reels")
 
+# Canned heuristic fallback strings from BlastRadiusAnalyzer that add zero signal on cards
+_GENERIC_BOILERPLATE_SUBSTRINGS = (
+    "universal integration across standard python",
+    "deployable via standard container runtimes, hugging face, or local inference engines",
+    "target stack: general ai stack",
+    "compatible with standard runtimes",
+    "review official repository and model documentation",
+    "review official repository and documentation",
+    "ecosystem milestone in global machine learning",
+    "grounded intelligence verified by autonomous radar",
+)
+
+# High-signal AI/dev keywords required when vetting broad news wires (e.g. Nikkei, HN general)
+_AI_SIGNAL_RE = re.compile(
+    r"\b(ai|llm|llms|gpt|claude|gemini|deepseek|qwen|llama|mistral|model|models|"
+    r"neural|transformer|diffusion|inference|vllm|ollama|sglang|gguf|mlx|cuda|"
+    r"gpu|npu|chip|semiconductor|nvidia|amd|tsmc|robotics|agent|agents|agentic|"
+    r"mcp|rag|vector|embedding|benchmark|open[- ]weights|open[- ]source|github|"
+    r"huggingface|modelscope|pytorch|jax|triton|compiler|runtime|python|rust)\b",
+    re.I,
+)
+
+# Off-topic noise patterns (job boards, general politics/macro/luxury unrelated to AI dev)
+_NOISE_TITLE_RE = re.compile(
+    r"(\[remote work\]|monthly salary|hiring:|looking to hire|state election|"
+    r"gdp growth|sticky inflation|nuclear risks|watch brands|trade pact|city races)",
+    re.I,
+)
+
 
 class ReelCard(BaseModel):
     id: str
     title: str
+    summary: str = ""
     source_name: str
     time_ago: str
     published_at: str | None = None
@@ -81,37 +113,33 @@ def _compute_time_ago(dt_iso: str | None) -> str:
         return "Recent"
 
 
+def _is_generic_boilerplate(text: str) -> bool:
+    """Reject canned heuristic analyzer fallback strings."""
+    lower = text.strip().lower()
+    return any(b in lower for b in _GENERIC_BOILERPLATE_SUBSTRINGS)
+
+
+def _clean_summary_text(raw_summary: str) -> str:
+    """Strip markdown links, HTML tags, and collapse whitespace."""
+    clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", raw_summary)
+    clean = re.sub(r"<[^>]+>", " ", clean)
+    clean = re.sub(r"\s+", " ", clean).strip()
+    return clean
+
+
 def _extract_bullets(entry: dict[str, Any]) -> list[str]:
-    """Extract 2-3 crisp, high-signal takeaway bullets."""
+    """Extract 2-3 factual, high-signal takeaway bullets without heuristic boilerplate."""
     bullets: list[str] = []
-    analysis = entry.get("analysis")
+    raw_summary = _clean_summary_text(entry.get("summary") or "")
 
-    if analysis and isinstance(analysis, dict):
-        cap = analysis.get("capability_summary")
-        act = analysis.get("actionable_insight")
-        focus = analysis.get("tech_focus")
-        eco = analysis.get("affected_ecosystem") or []
-
-        if cap and len(cap) > 15:
-            bullets.append(cap.strip())
-        if act and len(act) > 15:
-            bullets.append(act.strip())
-        if len(bullets) < 2 and focus and len(focus) > 10:
-            bullets.append(focus.strip())
-        if len(bullets) < 3 and eco:
-            bullets.append(f"Target Stack: {', '.join(eco[:4])}")
-
-    # Fallback to summary sentence extraction if analysis was missing or heuristic boilerplate
-    if len(bullets) < 2:
-        raw_summary = entry.get("summary") or ""
-        # Strip markdown links and tags
-        clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", raw_summary)
-        clean = re.sub(r"<[^>]+>", "", clean)
+    # 1. Prefer real summary sentences over canned heuristic boilerplate
+    if raw_summary:
         sentences = [
             s.strip()
-            for s in re.split(r"(?<=[.!?])\s+", clean)
-            if 20 <= len(s.strip()) <= 180
+            for s in re.split(r"(?<=[.!?])\s+", raw_summary)
+            if 22 <= len(s.strip()) <= 200
             and not re.search(r"read more|click here|cookie|subscribe", s, re.I)
+            and not _is_generic_boilerplate(s)
         ]
         for s in sentences:
             if s not in bullets and not any(s in b for b in bullets):
@@ -119,14 +147,72 @@ def _extract_bullets(entry: dict[str, Any]) -> list[str]:
                 if len(bullets) >= 3:
                     break
 
-    if not bullets:
-        bullets = [
-            entry.get("title", "AI Ecosystem Release"),
-            "Grounded intelligence verified by autonomous radar.",
-        ]
+    # 2. Supplement with non-boilerplate analysis insights if still under 3 bullets
+    analysis = entry.get("analysis")
+    if len(bullets) < 3 and analysis and isinstance(analysis, dict):
+        for key in ("capability_summary", "actionable_insight", "tech_focus"):
+            val = analysis.get(key)
+            if (
+                isinstance(val, str)
+                and len(val.strip()) > 15
+                and not _is_generic_boilerplate(val)
+            ):
+                cleaned = val.strip()
+                if cleaned not in bullets and not any(cleaned in b for b in bullets):
+                    bullets.append(cleaned)
+                    if len(bullets) >= 3:
+                        break
 
-    # Ensure max 3 concise bullets
+        eco = [
+            e
+            for e in (analysis.get("affected_ecosystem") or [])
+            if e and "general ai stack" not in str(e).lower()
+        ]
+        if len(bullets) < 3 and eco:
+            stack_line = f"Target Stack: {', '.join(str(x) for x in eco[:4])}"
+            if stack_line not in bullets:
+                bullets.append(stack_line)
+
+    # 3. Last-resort fallback using summary lead or metadata
+    if not bullets:
+        if raw_summary and len(raw_summary) > 15:
+            bullets.append(raw_summary[:180].rstrip() + ("..." if len(raw_summary) > 180 else ""))
+        else:
+            src = entry.get("source_name") or "Global AI Radar"
+            bullets.append(f"Published via {src}.")
+
     return bullets[:3]
+
+
+def _is_offtopic_noise(entry: dict[str, Any]) -> bool:
+    """Reject job postings, elections/macro filler, and non-AI articles from general news feeds."""
+    title = entry.get("title") or ""
+    summary = entry.get("summary") or ""
+    cat = entry.get("category") or ""
+
+    if _NOISE_TITLE_RE.search(title):
+        return True
+
+    # Broad tech/news feeds require explicit AI/dev/hardware signal in title or summary
+    if cat == "ai_tech":
+        combined = f"{title} {summary[:300]}"
+        if not _AI_SIGNAL_RE.search(combined):
+            return True
+
+    return False
+
+
+def _entry_dedupe_key(entry: dict[str, Any]) -> str:
+    """Canonical deduplication key combining URL path and normalized title prefix."""
+    url = (entry.get("url") or "").strip()
+    if url:
+        parsed = urlparse(url)
+        host = parsed.netloc.lower().removeprefix("www.")
+        path = parsed.path.rstrip("/").lower()
+        if host and path:
+            return f"{host}{path}"
+    title = re.sub(r"[^a-z0-9]+", "", (entry.get("title") or "").lower())
+    return title[:60]
 
 
 def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
@@ -135,7 +221,6 @@ def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
     meta = entry.get("metadata") or {}
     stars = meta.get("stars")
 
-    # Category accent classes mapping to theme.css variables
     accent_map = {
         "github_trending": "accent-cyan",
         "ai_models": "accent-violet",
@@ -145,29 +230,30 @@ def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
     }
     accent_class = accent_map.get(cat, "accent-violet")
 
-    # Verification badges
     if cat == "github_trending":
         badge = f"★ {stars:,} Stars" if stars else "Trending Repo"
     elif cat == "ai_models":
         badge = "Frontier Weights"
     elif cat == "ai_research":
-        badge = "Research Breakthrough"
+        badge = "Research Paper"
     elif cat == "cyber_tools":
         badge = "Developer Tool"
     elif entry.get("region") == "china":
         badge = "China Radar"
     else:
-        badge = "Verified Intel"
+        badge = "AI Ecosystem"
 
-    # Entities extraction
     tags = entry.get("tags") or []
     analysis = entry.get("analysis") or {}
-    ecosystem = analysis.get("affected_ecosystem") or []
+    ecosystem = [
+        e
+        for e in (analysis.get("affected_ecosystem") or [])
+        if "general ai stack" not in str(e).lower()
+    ]
     raw_entities = tags[:3] or ecosystem[:3]
     if not raw_entities:
         raw_entities = [entry.get("source_name", "AI Radar")]
 
-    # Language translation tag
     lang_tag = None
     if meta.get("is_translated"):
         flag = meta.get("detected_language_flag", "🌐")
@@ -175,10 +261,14 @@ def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
         lang_tag = f"{flag} {lang} → EN"
 
     time_ago = _compute_time_ago(entry.get("published_at") or entry.get("fetched_at"))
+    clean_summary = _clean_summary_text(entry.get("summary") or "")
+    if len(clean_summary) > 220:
+        clean_summary = clean_summary[:217].rstrip() + "..."
 
     return ReelCard(
         id=str(entry["id"]),
         title=entry.get("title") or "Intelligence Dispatch",
+        summary=clean_summary,
         source_name=entry.get("source_name") or "Global AI Wire",
         time_ago=time_ago,
         published_at=entry.get("published_at"),
@@ -186,7 +276,7 @@ def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
         category=cat,
         accent_class=accent_class,
         bullets=_extract_bullets(entry),
-        entities=raw_entities[:3],
+        entities=[str(x) for x in raw_entities[:3]],
         is_saved=bool(entry.get("is_important", False)),
         verification_badge=badge,
         lang_tag=lang_tag,
@@ -205,39 +295,69 @@ async def get_reels_feed(
     cursor: int = Query(0, ge=0),
     limit: int = Query(15, ge=1, le=50),
 ) -> ReelsFeedResponse:
-    """Fetch cursor-paginated cards for the fast-swipe Reels deck."""
-    # Enforce strict 14-day freshness window (336 hours)
-    freshness_hours = 336
+    """Fetch cursor-paginated, noise-filtered, deduplicated cards for the Reels deck."""
+    freshness_hours = 336  # Strict 14-day freshness window
 
-    # Map mode to query_serialized_entries parameters
     category = "all"
-    sort_by = "top"
+    sort_by = "velocity"
     watchlist_only = False
     region = None
 
     if mode == "watchlist":
         watchlist_only = True
+        sort_by = "recent"
     elif mode == "china":
         category = "china"
         region = "china"
+        sort_by = "recent"
     elif mode == "all":
         sort_by = "recent"
-    else:  # "top"
-        sort_by = "top"
+    else:  # "top": high-velocity AI repos, models, dev tools & ecosystem breakthroughs
+        sort_by = "velocity"
 
+    # Over-fetch candidates so post-filtering (noise gate, dedup, per-source cap) yields full batches
+    fetch_limit = min(limit * 4, 80) if mode in ("top", "all") else limit
     entries, total = await query_serialized_entries(
         category=category,
         sort_by=sort_by,
         watchlist_only=watchlist_only,
         region=region,
         hours=freshness_hours,
-        limit=limit,
+        limit=fetch_limit,
         offset=cursor,
     )
 
-    cards = [_format_reel_card(e) for e in entries]
-    next_cursor = cursor + len(cards)
-    has_more = next_cursor < total and len(cards) == limit
+    cards: list[ReelCard] = []
+    seen_keys: set[str] = set()
+    source_counts: Counter[str] = Counter()
+    max_per_source = 2 if mode == "top" else 4
+
+    for e in entries:
+        if mode in ("top", "all") and _is_offtopic_noise(e):
+            continue
+        # In Top mode, omit academic arXiv papers per user focus on repos/tools/models
+        if mode == "top" and e.get("category") == "ai_research":
+            continue
+
+        dedupe_key = _entry_dedupe_key(e)
+        if dedupe_key in seen_keys:
+            continue
+
+        src_name = e.get("source_name") or "Global AI Wire"
+        if mode == "top" and source_counts[src_name] >= max_per_source:
+            continue
+
+        seen_keys.add(dedupe_key)
+        source_counts[src_name] += 1
+        cards.append(_format_reel_card(e))
+
+        if len(cards) >= limit:
+            break
+
+    # Advance cursor by raw entries scanned so pagination never stalls or repeats offsets
+    raw_consumed = len(entries)
+    next_cursor = cursor + raw_consumed
+    has_more = next_cursor < total and raw_consumed > 0
 
     return ReelsFeedResponse(
         items=cards,
@@ -262,17 +382,14 @@ async def dismiss_reel_card(
         raise HTTPException(status_code=400, detail="Invalid entry UUID")
 
     async with SqlAlchemyUnitOfWork() as uow:
-        # Soft-delete the entry (sets is_purged=True, purged_at=now)
         deleted = await uow.entries.delete(uid, hard_delete=False)
         if not deleted:
             raise HTTPException(status_code=404, detail="Entry not found")
         await uow.commit()
 
-    # Invalidate cached feed responses
     response_cache.invalidate_prefix("entries_")
     response_cache.invalidate("total_unfiltered_count")
 
-    # Incrementally update personalization profile with negative feedback signal
     try:
         await vault_feedback_service.refresh_profile(force=True)
     except Exception as exc:
