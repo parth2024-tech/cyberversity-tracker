@@ -63,6 +63,18 @@ def guard_dev_db_immutability():
             f"Initial SHA256: {initial_hash}, Final SHA256: {final_hash}"
         )
 
+
+@pytest.fixture(autouse=True)
+def reset_slm_circuit_breaker():
+    """Ensure SLM circuit breaker state is cleanly reset before and after every test."""
+    from ai_security_monitor.infrastructure.analyzers.slm_circuit_breaker import (
+        slm_circuit_breaker,
+    )
+
+    slm_circuit_breaker.reset()
+    yield
+    slm_circuit_breaker.reset()
+
 from ai_security_monitor.domain.entities import (
     Category,
     Entry,

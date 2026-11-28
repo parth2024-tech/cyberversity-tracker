@@ -18,6 +18,7 @@ from ai_security_monitor.presentation.api.routers.events import events_router
 from ai_security_monitor.presentation.api.routers.feed import feed_router
 from ai_security_monitor.presentation.api.routers.newspaper import newspaper_router
 from ai_security_monitor.presentation.api.routers.parity import parity_router
+from ai_security_monitor.presentation.api.routers.reels import reels_router
 from ai_security_monitor.presentation.api.routers.sources import sources_router
 from ai_security_monitor.presentation.api.routers.stats import stats_router
 from ai_security_monitor.presentation.api.routers.telegram import telegram_router
@@ -48,4 +49,5 @@ __all__ = [
     "clusters_router",
     "parity_router",
     "events_router",
+    "reels_router",
 ]

@@ -3,11 +3,14 @@
  * Provides offline caching, App Shell resiliency, and background fetch support.
  */
 
-const CACHE_NAME = 'aetherguard-pwa-v3';
+const CACHE_NAME = 'aetherguard-pwa-v4';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
   '/gazette',
+  '/reels',
+  '/reels.html',
+  '/js/reels.js',
   '/privacy',
   '/terms',
   '/manifest.json',

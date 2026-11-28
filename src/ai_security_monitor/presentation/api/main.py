@@ -42,6 +42,7 @@ from ai_security_monitor.presentation.api.routers import (
     feed_router,
     newspaper_router,
     parity_router,
+    reels_router,
     sources_router,
     stats_router,
     telegram_router,
@@ -336,6 +337,9 @@ def create_app() -> FastAPI:
         app.include_router(
             events_router, prefix=api_prefix, tags=["Cross-Lingual Events"]
         )
+        app.include_router(
+            reels_router, prefix=api_prefix, tags=["Reels Deck"]
+        )
 
     # Top-level syndication feed route for standard RSS reader auto-discovery
     app.include_router(feed_router, tags=["Syndication Feeds"])
@@ -374,6 +378,16 @@ def create_app() -> FastAPI:
             clusters_path = os.path.join(web_dir, "clusters.html")
             if os.path.exists(clusters_path):
                 return FileResponse(clusters_path, media_type="text/html")
+            return FileResponse(
+                os.path.join(web_dir, "index.html"), media_type="text/html"
+            )
+
+        @app.get("/reels", include_in_schema=False)
+        @app.get("/reels/", include_in_schema=False)
+        async def serve_reels():
+            reels_path = os.path.join(web_dir, "reels.html")
+            if os.path.exists(reels_path):
+                return FileResponse(reels_path, media_type="text/html")
             return FileResponse(
                 os.path.join(web_dir, "index.html"), media_type="text/html"
             )
