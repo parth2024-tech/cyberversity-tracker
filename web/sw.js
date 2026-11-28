@@ -3,7 +3,7 @@
  * Provides offline caching, App Shell resiliency, and background fetch support.
  */
 
-const CACHE_NAME = 'aetherguard-pwa-v4';
+const CACHE_NAME = 'aetherguard-pwa-v5';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -92,8 +92,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation requests (HTML documents): Network-First with 2.5s race timeout, falling back to cached App Shell
-  if (request.mode === 'navigate') {
+  // HTML documents & Reels controller: Network-First so mobile devices get immediate UI updates
+  const isHtmlOrReelsAsset =
+    request.mode === 'navigate' ||
+    request.destination === 'document' ||
+    url.pathname === '/reels' ||
+    url.pathname === '/reels/' ||
+    url.pathname.endsWith('.html') ||
+    url.pathname === '/js/reels.js';
+
+  if (isHtmlOrReelsAsset) {
     event.respondWith(
       new Promise((resolve) => {
         let settled = false;
@@ -105,8 +113,12 @@ self.addEventListener('fetch', (event) => {
               resolve(cached);
               return;
             }
-            const fallback = await caches.match('/');
-            resolve(fallback || (await caches.match('/index.html')));
+            if (request.mode === 'navigate' || request.destination === 'document') {
+              const fallback = await caches.match('/');
+              resolve(fallback || (await caches.match('/index.html')));
+              return;
+            }
+            resolve(new Response('', { status: 504 }));
           }
         }, 2500);
 
@@ -131,8 +143,12 @@ self.addEventListener('fetch', (event) => {
                 resolve(cached);
                 return;
               }
-              const fallback = await caches.match('/');
-              resolve(fallback || (await caches.match('/index.html')));
+              if (request.mode === 'navigate' || request.destination === 'document') {
+                const fallback = await caches.match('/');
+                resolve(fallback || (await caches.match('/index.html')));
+                return;
+              }
+              resolve(new Response('', { status: 503 }));
             }
           });
       })

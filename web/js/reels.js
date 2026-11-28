@@ -19,11 +19,13 @@ const ReelsDeck = (() => {
   const totalIdxEl = document.getElementById('deck-total-idx');
   const toastEl = document.getElementById('toast-banner');
   const toastTextEl = document.getElementById('toast-text');
+  const toastUndoBtn = document.getElementById('toast-undo-btn');
   const dialogEl = document.getElementById('deep-dive-dialog');
   const dialogTitleEl = document.getElementById('dialog-title');
   const dialogContentEl = document.getElementById('dialog-content');
 
   let toastTimer = null;
+  let pendingDismiss = null;
   let snapListenerAttached = false;
 
   function escapeHtml(str) {
@@ -36,14 +38,68 @@ const ReelsDeck = (() => {
       .replace(/'/g, '&#39;');
   }
 
-  function showToast(msg) {
-    if (!toastEl || !toastTextEl) return;
-    toastTextEl.textContent = msg;
-    toastEl.classList.add('show');
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    if (!toastEl) return;
+    toastEl.classList.remove('show');
+    if (typeof toastEl.hidePopover === 'function') {
+      try {
+        if (toastEl.matches(':popover-open')) {
+          toastEl.hidePopover();
+        }
+      } catch (_) {}
+    }
+    if (toastUndoBtn) {
+      toastUndoBtn.hidden = true;
+      toastUndoBtn.onclick = null;
+    }
+  }
+
+  function scheduleToastHide(durationMs) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
-      toastEl.classList.remove('show');
-    }, 2200);
+      // Pause dismissal if focus is currently inside toast controls
+      if (toastEl && toastEl.contains(document.activeElement)) {
+        const onFocusOut = () => {
+          if (!toastEl.contains(document.activeElement)) {
+            toastEl.removeEventListener('focusout', onFocusOut);
+            scheduleToastHide(1200);
+          }
+        };
+        toastEl.addEventListener('focusout', onFocusOut);
+        return;
+      }
+      hideToast();
+    }, durationMs);
+  }
+
+  function showToast(msg, options = {}) {
+    if (!toastEl || !toastTextEl) return;
+    const { durationMs = 2200, onUndo = null } = options;
+
+    toastTextEl.textContent = msg;
+    if (toastUndoBtn) {
+      if (typeof onUndo === 'function') {
+        toastUndoBtn.hidden = false;
+        toastUndoBtn.onclick = () => {
+          onUndo();
+        };
+      } else {
+        toastUndoBtn.hidden = true;
+        toastUndoBtn.onclick = null;
+      }
+    }
+
+    if (typeof toastEl.showPopover === 'function') {
+      try {
+        if (!toastEl.matches(':popover-open')) {
+          toastEl.showPopover();
+        }
+      } catch (_) {}
+    }
+    toastEl.classList.add('show');
+    scheduleToastHide(durationMs);
   }
 
   function loadDismissedIds() {
@@ -63,6 +119,18 @@ const ReelsDeck = (() => {
     } catch (e) {
       console.warn('Could not save dismissed IDs:', e);
     }
+  }
+
+  function reindexRenderedCards() {
+    if (!scroller) return;
+    const visibleCards = scroller.querySelectorAll('.reel-card[data-id]');
+    let idx = 0;
+    visibleCards.forEach((el) => {
+      if (el.style.display !== 'none') {
+        el.dataset.index = String(idx);
+        idx += 1;
+      }
+    });
   }
 
   function updateProgressCounter() {
@@ -142,7 +210,7 @@ const ReelsDeck = (() => {
             </footer>
           </article>
 
-          <!-- Adjacent One-Thumb Action Rail -->
+          <!-- Adjacent One-Thumb Action Rail (vertical right on desktop, horizontal bottom on <= 640px) -->
           <aside class="action-rail" aria-label="Card actions">
             <div class="action-item">
               <button type="button"
@@ -225,10 +293,10 @@ const ReelsDeck = (() => {
             ${emptyMsg}
           </p>
 
-          <div style="display: flex; gap: 8px; margin-top: 6px; width: 100%; justify-content: center;">
-            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('top')">⚡ Top 15</button>
-            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('china')">🇨🇳 China</button>
-            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('all')">🌐 All</button>
+          <div style="display: flex; gap: 8px; margin-top: 6px; width: 100%; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('top')">⚡ Top</button>
+            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('repos')">📦 Repos</button>
+            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('research')">🧪 Research</button>
           </div>
         </div>
       </section>
@@ -240,6 +308,7 @@ const ReelsDeck = (() => {
     state.isLoading = true;
 
     if (reset) {
+      flushPendingDismiss({ keepalive: false });
       state.cursor = 0;
       state.items = [];
       state.currentIndex = 0;
@@ -263,12 +332,14 @@ const ReelsDeck = (() => {
       const data = await resp.json();
 
       const existingIds = new Set(state.items.map((c) => c.id));
+      if (pendingDismiss) existingIds.add(pendingDismiss.entryId);
+
       const newCards = (data.items || []).filter(
         (c) => !state.dismissedIds.has(c.id) && !existingIds.has(c.id)
       );
 
       state.hasMore = Boolean(data.has_more);
-      state.cursor = data.next_cursor || (state.cursor + (data.items || []).length);
+      state.cursor = data.next_cursor ?? (state.cursor + (data.items || []).length);
 
       if (reset) {
         state.items = newCards;
@@ -292,7 +363,6 @@ const ReelsDeck = (() => {
       setupObserver();
       if (window.lucide) lucide.createIcons();
 
-      // If over-filtering returned < 5 items on first batch and more exist, fetch next slice once
       if (reset && state.items.length < 5 && state.hasMore) {
         state.isLoading = false;
         await loadBatch(false);
@@ -350,15 +420,81 @@ const ReelsDeck = (() => {
     }
   }
 
-  async function skipCard(entryId) {
+  function flushPendingDismiss({ keepalive = false } = {}) {
+    if (!pendingDismiss) return;
+    const { entryId, element, timer } = pendingDismiss;
+    clearTimeout(timer);
+    pendingDismiss = null;
+
     state.dismissedIds.add(entryId);
     saveDismissedIds();
 
-    scrollToCard(state.currentIndex + 1);
+    if (element && element.parentNode) {
+      element.remove();
+    }
 
-    fetch(`/api/reels/${encodeURIComponent(entryId)}/dismiss`, { method: 'POST' }).catch((err) => {
+    fetch(`/api/reels/${encodeURIComponent(entryId)}/dismiss`, {
+      method: 'POST',
+      keepalive,
+    }).catch((err) => {
       console.warn('Backend dismissal record deferred:', err);
     });
+  }
+
+  function undoPendingDismiss() {
+    if (!pendingDismiss) return;
+    const { card, index, element, timer } = pendingDismiss;
+    clearTimeout(timer);
+    pendingDismiss = null;
+
+    const insertIdx = Math.min(Math.max(index, 0), state.items.length);
+    state.items.splice(insertIdx, 0, card);
+
+    if (element) {
+      element.style.display = '';
+      reindexRenderedCards();
+      state.currentIndex = insertIdx;
+      updateProgressCounter();
+      element.scrollIntoView({ behavior: 'smooth' });
+    }
+
+    showToast('Restored card', { durationMs: 1600 });
+  }
+
+  function skipCard(entryId) {
+    // Commit any prior pending dismiss before hiding the next card
+    flushPendingDismiss({ keepalive: false });
+
+    const index = state.items.findIndex((c) => c.id === entryId);
+    if (index === -1) return;
+
+    const card = state.items[index];
+    const element = document.getElementById(`card-${entryId}`);
+
+    // Optimistically remove from visible stream
+    state.items.splice(index, 1);
+    if (element) {
+      element.style.display = 'none';
+    }
+    reindexRenderedCards();
+
+    state.currentIndex = Math.min(index, Math.max(state.items.length - 1, 0));
+    updateProgressCounter();
+
+    if (state.currentIndex >= state.items.length - 3 && state.hasMore && !state.isLoading) {
+      loadBatch(false);
+    } else if (state.items.length === 0 && !state.hasMore && !document.getElementById('end-deck-card')) {
+      scroller.insertAdjacentHTML('beforeend', renderEndCard());
+      if (window.lucide) lucide.createIcons();
+    }
+
+    // Wait 3 seconds before persisting dismissal to backend so user can tap Undo
+    const timer = setTimeout(() => {
+      flushPendingDismiss({ keepalive: false });
+    }, 3000);
+
+    pendingDismiss = { entryId, card, index, element, timer };
+    showToast('Dismissed', { durationMs: 3000, onUndo: undoPendingDismiss });
   }
 
   function shareCard(titleEncoded, url) {
@@ -467,7 +603,9 @@ const ReelsDeck = (() => {
   }
 
   function scrollToCard(index) {
-    const cards = scroller.querySelectorAll('.reel-card');
+    const cards = Array.from(scroller.querySelectorAll('.reel-card')).filter(
+      (el) => el.style.display !== 'none'
+    );
     if (index >= 0 && index < cards.length) {
       cards[index].scrollIntoView({ behavior: 'smooth' });
     }
@@ -477,7 +615,9 @@ const ReelsDeck = (() => {
   function setupObserver() {
     if (activeObserver) activeObserver.disconnect();
 
-    const cards = scroller.querySelectorAll('.reel-card');
+    const cards = Array.from(scroller.querySelectorAll('.reel-card')).filter(
+      (el) => el.style.display !== 'none'
+    );
 
     if ('onscrollsnapchange' in HTMLElement.prototype) {
       if (!snapListenerAttached) {
@@ -545,6 +685,10 @@ const ReelsDeck = (() => {
         if (activeCard) openDeepDive(activeCard.id);
       }
     });
+
+    window.addEventListener('pagehide', () => {
+      flushPendingDismiss({ keepalive: true });
+    });
   }
 
   function init() {
@@ -558,6 +702,8 @@ const ReelsDeck = (() => {
     setMode,
     toggleVault,
     skipCard,
+    undoPendingDismiss,
+    hideToast,
     shareCard,
     openDeepDive,
     closeDeepDive,

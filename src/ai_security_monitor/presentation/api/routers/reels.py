@@ -5,13 +5,13 @@ Reels API router — high-velocity, card-ready intelligence deck for silent, one
 from __future__ import annotations
 
 import re
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from ai_security_monitor.application.services.vault_feedback_service import (
@@ -59,6 +59,19 @@ _NOISE_TITLE_RE = re.compile(
     r"(\[remote work\]|monthly salary|hiring:|looking to hire|state election|"
     r"gdp growth|sticky inflation|nuclear risks|watch brands|trade pact|city races)",
     re.I,
+)
+
+# Minimum velocity / heat threshold for including ai_research papers in mode=top
+_HIGH_SIGNAL_RESEARCH_VELOCITY = 85
+_HIGH_SIGNAL_RESEARCH_HEAT = 1.2
+
+# Interleave category rotation modeled after balanced_digest.py
+_TOP_CATEGORY_ORDER = (
+    "ai_tech",
+    "cyber_tools",
+    "ai_models",
+    "ai_research",
+    "github_trending",
 )
 
 
@@ -132,7 +145,6 @@ def _extract_bullets(entry: dict[str, Any]) -> list[str]:
     bullets: list[str] = []
     raw_summary = _clean_summary_text(entry.get("summary") or "")
 
-    # 1. Prefer real summary sentences over canned heuristic boilerplate
     if raw_summary:
         sentences = [
             s.strip()
@@ -147,7 +159,6 @@ def _extract_bullets(entry: dict[str, Any]) -> list[str]:
                 if len(bullets) >= 3:
                     break
 
-    # 2. Supplement with non-boilerplate analysis insights if still under 3 bullets
     analysis = entry.get("analysis")
     if len(bullets) < 3 and analysis and isinstance(analysis, dict):
         for key in ("capability_summary", "actionable_insight", "tech_focus"):
@@ -173,10 +184,11 @@ def _extract_bullets(entry: dict[str, Any]) -> list[str]:
             if stack_line not in bullets:
                 bullets.append(stack_line)
 
-    # 3. Last-resort fallback using summary lead or metadata
     if not bullets:
         if raw_summary and len(raw_summary) > 15:
-            bullets.append(raw_summary[:180].rstrip() + ("..." if len(raw_summary) > 180 else ""))
+            bullets.append(
+                raw_summary[:180].rstrip() + ("..." if len(raw_summary) > 180 else "")
+            )
         else:
             src = entry.get("source_name") or "Global AI Radar"
             bullets.append(f"Published via {src}.")
@@ -193,13 +205,47 @@ def _is_offtopic_noise(entry: dict[str, Any]) -> bool:
     if _NOISE_TITLE_RE.search(title):
         return True
 
-    # Broad tech/news feeds require explicit AI/dev/hardware signal in title or summary
     if cat == "ai_tech":
         combined = f"{title} {summary[:300]}"
         if not _AI_SIGNAL_RE.search(combined):
             return True
 
     return False
+
+
+def _is_repo_release_entry(entry: dict[str, Any]) -> bool:
+    """Return True for GitHub/HuggingFace/ModelScope/OSSInsight repos, weights, or releases."""
+    cat = (entry.get("category") or "").lower()
+    if cat == "github_trending":
+        return True
+    if cat == "ai_research":
+        return False
+    url = (entry.get("url") or "").lower()
+    src = (entry.get("source_name") or "").lower()
+    if any(h in url for h in ("github.com/", "modelscope.cn/", "ossinsight.io/")):
+        return True
+    if "huggingface.co/" in url and "/papers/" not in url:
+        return True
+    if any(
+        k in src
+        for k in (
+            "github trending",
+            "modelscope",
+            "ossinsight",
+            "hugging face trending",
+        )
+    ):
+        return True
+    return False
+
+
+def _is_high_signal_research(entry: dict[str, Any]) -> bool:
+    """Allow ai_research into top mode only when velocity/heat/importance clears strict bar."""
+    if entry.get("is_important"):
+        return True
+    vel = int(entry.get("threat_velocity") or 0)
+    heat = float(entry.get("heat_score") or 0.0)
+    return vel >= _HIGH_SIGNAL_RESEARCH_VELOCITY or heat >= _HIGH_SIGNAL_RESEARCH_HEAT
 
 
 def _entry_dedupe_key(entry: dict[str, Any]) -> str:
@@ -287,15 +333,106 @@ def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
     )
 
 
+def _select_balanced_top_cards(
+    entries: list[dict[str, Any]],
+    limit: int,
+    max_repo_items: int = 2,
+    max_per_source: int = 2,
+) -> list[ReelCard]:
+    """Filter, cap repos, preserve news-first slot #1, and interleave categories."""
+    seen_keys: set[str] = set()
+    source_counts: Counter[str] = Counter()
+
+    non_repo_queues: dict[str, deque[dict[str, Any]]] = defaultdict(deque)
+    repo_queue: deque[dict[str, Any]] = deque()
+
+    for e in entries:
+        if _is_offtopic_noise(e):
+            continue
+
+        cat = str(e.get("category") or "ai_tech")
+        if cat == "ai_research" and not _is_high_signal_research(e):
+            continue
+
+        dedupe_key = _entry_dedupe_key(e)
+        if dedupe_key in seen_keys:
+            continue
+
+        src_name = str(e.get("source_name") or "Global AI Wire")
+        if source_counts[src_name] >= max_per_source:
+            continue
+
+        seen_keys.add(dedupe_key)
+        source_counts[src_name] += 1
+
+        if _is_repo_release_entry(e):
+            repo_queue.append(e)
+        else:
+            non_repo_queues[cat].append(e)
+
+    selected: list[dict[str, Any]] = []
+    repo_used = 0
+
+    # Slot #1: strictly prefer a non-repo AI/news/tool entry when available
+    for lead_cat in ("ai_tech", "ai_models", "cyber_tools", "ai_research"):
+        if non_repo_queues.get(lead_cat):
+            selected.append(non_repo_queues[lead_cat].popleft())
+            break
+    if not selected:
+        for q in non_repo_queues.values():
+            if q:
+                selected.append(q.popleft())
+                break
+
+    # Interleave across categories while enforcing max_repo_items cap per page
+    rotation = list(_TOP_CATEGORY_ORDER)
+    while len(selected) < limit:
+        added_in_round = False
+        for cat in rotation:
+            if len(selected) >= limit:
+                break
+            if non_repo_queues.get(cat):
+                selected.append(non_repo_queues[cat].popleft())
+                added_in_round = True
+            elif (
+                cat == "github_trending"
+                and repo_queue
+                and repo_used < max_repo_items
+            ):
+                selected.append(repo_queue.popleft())
+                repo_used += 1
+                added_in_round = True
+
+        # Drain any non-repo buckets outside default rotation
+        if not added_in_round:
+            for cat, q in non_repo_queues.items():
+                if len(selected) >= limit:
+                    break
+                if cat not in rotation and q:
+                    selected.append(q.popleft())
+                    added_in_round = True
+
+        # Only pull additional repos within cap
+        if not added_in_round and repo_queue and repo_used < max_repo_items:
+            selected.append(repo_queue.popleft())
+            repo_used += 1
+            added_in_round = True
+
+        if not added_in_round:
+            break
+
+    return [_format_reel_card(e) for e in selected[:limit]]
+
+
 @reels_router.get("", response_model=ReelsFeedResponse)
 @limiter.limit("60/minute")
 async def get_reels_feed(
     request: Request,
-    mode: str = Query("top", pattern="^(top|watchlist|china|all)$"),
+    mode: str = Query("top", pattern="^(top|repos|research|watchlist|china|all)$"),
     cursor: int = Query(0, ge=0),
     limit: int = Query(15, ge=1, le=50),
 ) -> ReelsFeedResponse:
-    """Fetch cursor-paginated, noise-filtered, deduplicated cards for the Reels deck."""
+    """Fetch cursor-paginated, noise-filtered, category-balanced cards for the Reels deck."""
     freshness_hours = 336  # Strict 14-day freshness window
 
     category = "all"
@@ -310,13 +447,20 @@ async def get_reels_feed(
         category = "china"
         region = "china"
         sort_by = "recent"
+    elif mode == "research":
+        category = "ai_research"
+        sort_by = "top"
+    elif mode == "repos":
+        category = "all"
+        sort_by = "velocity"
     elif mode == "all":
         sort_by = "recent"
-    else:  # "top": high-velocity AI repos, models, dev tools & ecosystem breakthroughs
+    else:  # "top"
         sort_by = "velocity"
 
-    # Over-fetch candidates so post-filtering (noise gate, dedup, per-source cap) yields full batches
-    fetch_limit = min(limit * 4, 80) if mode in ("top", "all") else limit
+    # Over-fetch candidates to absorb noise/dedup/repo-cap filtering without starving pages
+    fetch_limit = min(max(limit * 4, 40), 80) if mode in ("top", "repos", "all") else min(limit * 2, 60)
+
     entries, total = await query_serialized_entries(
         category=category,
         sort_by=sort_by,
@@ -327,37 +471,35 @@ async def get_reels_feed(
         offset=cursor,
     )
 
-    cards: list[ReelCard] = []
-    seen_keys: set[str] = set()
-    source_counts: Counter[str] = Counter()
-    max_per_source = 2 if mode == "top" else 4
+    if mode == "top":
+        max_repos = max(2, (limit * 2) // 15) if limit > 15 else 2
+        cards = _select_balanced_top_cards(
+            entries, limit=limit, max_repo_items=max_repos, max_per_source=2
+        )
+        scanned_count = len(entries)
+    else:
+        cards = []
+        seen_keys: set[str] = set()
+        scanned_count = 0
 
-    for e in entries:
-        if mode in ("top", "all") and _is_offtopic_noise(e):
-            continue
-        # In Top mode, omit academic arXiv papers per user focus on repos/tools/models
-        if mode == "top" and e.get("category") == "ai_research":
-            continue
+        for idx, e in enumerate(entries):
+            scanned_count = idx + 1
+            if mode == "repos" and not _is_repo_release_entry(e):
+                continue
+            if mode in ("all", "china") and _is_offtopic_noise(e):
+                continue
 
-        dedupe_key = _entry_dedupe_key(e)
-        if dedupe_key in seen_keys:
-            continue
+            dedupe_key = _entry_dedupe_key(e)
+            if dedupe_key in seen_keys:
+                continue
 
-        src_name = e.get("source_name") or "Global AI Wire"
-        if mode == "top" and source_counts[src_name] >= max_per_source:
-            continue
+            seen_keys.add(dedupe_key)
+            cards.append(_format_reel_card(e))
+            if len(cards) >= limit:
+                break
 
-        seen_keys.add(dedupe_key)
-        source_counts[src_name] += 1
-        cards.append(_format_reel_card(e))
-
-        if len(cards) >= limit:
-            break
-
-    # Advance cursor by raw entries scanned so pagination never stalls or repeats offsets
-    raw_consumed = len(entries)
-    next_cursor = cursor + raw_consumed
-    has_more = next_cursor < total and raw_consumed > 0
+    next_cursor = cursor + scanned_count
+    has_more = next_cursor < total and scanned_count > 0
 
     return ReelsFeedResponse(
         items=cards,
@@ -368,14 +510,23 @@ async def get_reels_feed(
     )
 
 
+async def _refresh_vault_profile_bg() -> None:
+    """Background task to retrain the Rocchio centroid after a dismissal."""
+    try:
+        await vault_feedback_service.refresh_profile(force=True)
+    except Exception as exc:
+        logger.warning(f"Vault feedback profile refresh deferred: {exc}")
+
+
 @reels_router.post("/{entry_id}/dismiss")
 @limiter.limit("60/minute")
 async def dismiss_reel_card(
     request: Request,
     entry_id: str,
+    background_tasks: BackgroundTasks,
     _auth: bool = Depends(require_admin_auth),
 ) -> dict[str, Any]:
-    """Persistently dismiss an entry via soft-purge and update Rocchio negative vector centroid."""
+    """Persistently dismiss an entry via soft-purge and schedule Rocchio retraining in background."""
     try:
         uid = UUID(entry_id)
     except ValueError:
@@ -390,10 +541,7 @@ async def dismiss_reel_card(
     response_cache.invalidate_prefix("entries_")
     response_cache.invalidate("total_unfiltered_count")
 
-    try:
-        await vault_feedback_service.refresh_profile(force=True)
-    except Exception as exc:
-        logger.warning(f"Vault feedback profile refresh deferred: {exc}")
+    background_tasks.add_task(_refresh_vault_profile_bg)
 
     return {
         "status": "ok",
