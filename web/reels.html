@@ -26,6 +26,8 @@
     :root {
       --header-height: 56px;
       --rail-width: 58px;
+      --safe-top: env(safe-area-inset-top, 0px);
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
     }
 
     html, body {
@@ -42,22 +44,25 @@
       user-select: none;
     }
 
-    /* Fixed Top Navigation Bar */
+    /* Fixed Top Navigation Bar with Mobile Safe Area */
     .reels-topbar {
       position: fixed;
       top: 0;
       left: 0;
       right: 0;
-      height: var(--header-height);
+      height: calc(var(--header-height) + var(--safe-top));
+      padding-top: var(--safe-top);
       z-index: 40;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 16px;
-      background: rgba(3, 5, 8, 0.85);
+      padding-left: max(16px, env(safe-area-inset-left, 0px));
+      padding-right: max(16px, env(safe-area-inset-right, 0px));
+      background: rgba(3, 5, 8, 0.88);
       backdrop-filter: blur(20px);
       -webkit-backdrop-filter: blur(20px);
       border-bottom: 1px solid var(--border);
+      box-sizing: border-box;
     }
 
     .topbar-left {
@@ -143,11 +148,11 @@
     /* Main Deck Scroller */
     #reels-scroller {
       position: absolute;
-      top: var(--header-height);
+      top: calc(var(--header-height) + var(--safe-top));
       bottom: 0;
       left: 0;
       right: 0;
-      height: calc(100dvh - var(--header-height));
+      height: calc(100dvh - var(--header-height) - var(--safe-top));
       overflow-y: scroll;
       scroll-snap-type: y mandatory;
       overscroll-behavior-y: contain;
@@ -160,15 +165,15 @@
     .reel-card {
       position: relative;
       width: 100%;
-      height: calc(100dvh - var(--header-height));
-      min-height: calc(100dvh - var(--header-height));
-      max-height: calc(100dvh - var(--header-height));
+      height: calc(100dvh - var(--header-height) - var(--safe-top));
+      min-height: calc(100dvh - var(--header-height) - var(--safe-top));
+      max-height: calc(100dvh - var(--header-height) - var(--safe-top));
       scroll-snap-align: start;
       scroll-snap-stop: always;
       display: flex;
       flex-direction: column;
       justify-content: flex-end;
-      padding: 24px 20px 28px 20px;
+      padding: 20px max(16px, env(safe-area-inset-left, 0px)) calc(24px + var(--safe-bottom)) max(16px, env(safe-area-inset-left, 0px));
       box-sizing: border-box;
       border-bottom: 1px solid rgba(255, 255, 255, 0.04);
       background-image:
@@ -285,11 +290,11 @@
       border-radius: 4px;
     }
 
-    /* Right Action Rail */
+    /* Right Action Rail with Safe Area Positioning */
     .action-rail {
       position: absolute;
-      right: 14px;
-      bottom: 28px;
+      right: max(14px, env(safe-area-inset-right, 0px));
+      bottom: calc(24px + var(--safe-bottom));
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -452,7 +457,7 @@
     /* Toast Notification */
     #toast-banner {
       position: fixed;
-      bottom: 24px;
+      bottom: calc(24px + var(--safe-bottom));
       left: 50%;
       transform: translateX(-50%) translateY(100px);
       background: rgba(17, 22, 34, 0.95);

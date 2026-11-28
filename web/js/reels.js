@@ -127,8 +127,8 @@ const ReelsDeck = (() => {
 
           <button class="action-btn" 
                   onclick="ReelsDeck.skipCard('${card.id}')"
-                  title="Skip to next"
-                  aria-label="Skip to next card">
+                  title="Dismiss and hide permanently"
+                  aria-label="Dismiss card">
             <i data-lucide="chevron-down" class="w-5 h-5 text-slate-300"></i>
           </button>
           <span class="action-label">Skip</span>
@@ -157,26 +157,15 @@ const ReelsDeck = (() => {
 
   function renderEndCard() {
     return `
-      <section class="reel-card end-card" id="end-deck-card" aria-label="End of Batch">
+      <section class="reel-card end-card" id="end-deck-card" aria-label="End of Stream">
         <div class="end-card-box">
           <div style="width: 48px; height: 48px; border-radius: 50%; background: rgba(34, 211, 238, 0.15); border: 1px solid var(--cyan); display: flex; align-items: center; justify-content: center;">
             <i data-lucide="check-check" class="w-6 h-6 text-cyan-400"></i>
           </div>
-          <h2 style="font-size: 20px; font-weight: 800; margin: 0; color: #fff;">Caught Up on Batch</h2>
+          <h2 style="font-size: 20px; font-weight: 800; margin: 0; color: #fff;">Caught Up on Feed</h2>
           <p style="font-size: 13px; color: #94a3b8; margin: 0; line-height: 1.5;">
-            You have triaged the latest <strong style="color:#f1f5f9;">${state.items.length}</strong> items in this feed.
+            You have triaged all active intelligence in the 14-day freshness window (<strong style="color:#f1f5f9;">${state.items.length} items</strong>).
           </p>
-
-          ${
-            state.hasMore
-              ? `<button class="load-more-btn" onclick="ReelsDeck.loadBatch(false)">
-                  <i data-lucide="arrow-down" class="w-4 h-4"></i>
-                  <span>Load Next 15 Items</span>
-                 </button>`
-              : `<div style="font-family: var(--font-mono); font-size: 12px; color: #64748b;">
-                  No further items in the current 14-day freshness window.
-                 </div>`
-          }
 
           <div style="display: flex; gap: 8px; margin-top: 6px; width: 100%;">
             <button class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('watchlist')">🎯 Watchlist</button>
@@ -207,17 +196,27 @@ const ReelsDeck = (() => {
     }
 
     try {
-      const resp = await fetch(`/api/reels?mode=${encodeURIComponent(state.mode)}&cursor=${state.cursor}&limit=15`);
+      const resp = await fetch(
+        `/api/reels?mode=${encodeURIComponent(state.mode)}&cursor=${state.cursor}&limit=15`,
+        { cache: 'no-cache' }
+      );
       if (!resp.ok) throw new Error(`HTTP error ${resp.status}`);
       const data = await resp.json();
 
-      const newCards = (data.items || []).filter((c) => !state.dismissedIds.has(c.id));
+      // Guard against offset-shift duplicates during live ingestion
+      const existingIds = new Set(state.items.map((c) => c.id));
+      const newCards = (data.items || []).filter(
+        (c) => !state.dismissedIds.has(c.id) && !existingIds.has(c.id)
+      );
+
       state.hasMore = Boolean(data.has_more);
       state.cursor = data.next_cursor || (state.cursor + (data.items || []).length);
 
       if (reset) {
         state.items = newCards;
-        scroller.innerHTML = newCards.map((c, i) => renderCard(c, i)).join('') + renderEndCard();
+        const cardsHtml = newCards.map((c, i) => renderCard(c, i)).join('');
+        const endHtml = !state.hasMore ? renderEndCard() : '';
+        scroller.innerHTML = cardsHtml + endHtml;
         scroller.scrollTo({ top: 0, behavior: 'instant' });
       } else {
         const startIndex = state.items.length;
@@ -227,8 +226,9 @@ const ReelsDeck = (() => {
         const oldEnd = document.getElementById('end-deck-card');
         if (oldEnd) oldEnd.remove();
 
-        const appendedHtml = newCards.map((c, i) => renderCard(c, startIndex + i)).join('') + renderEndCard();
-        scroller.insertAdjacentHTML('beforeend', appendedHtml);
+        const cardsHtml = newCards.map((c, i) => renderCard(c, startIndex + i)).join('');
+        const endHtml = !state.hasMore ? renderEndCard() : '';
+        scroller.insertAdjacentHTML('beforeend', cardsHtml + endHtml);
       }
 
       updateProgressCounter();
@@ -292,10 +292,13 @@ const ReelsDeck = (() => {
     state.dismissedIds.add(entryId);
     saveDismissedIds();
 
-    fetch(`/api/reels/${encodeURIComponent(entryId)}/dismiss`, { method: 'POST' }).catch(() => {});
-
-    // Scroll to next card
+    // Scroll to next card immediately
     scrollToCard(state.currentIndex + 1);
+
+    // Persist soft-purge and update Rocchio negative vector centroid
+    fetch(`/api/reels/${encodeURIComponent(entryId)}/dismiss`, { method: 'POST' }).catch((err) => {
+      console.warn('Backend dismissal record deferred:', err);
+    });
   }
 
   function shareCard(titleEncoded, url) {
@@ -425,7 +428,7 @@ const ReelsDeck = (() => {
         if (target && target.dataset.index !== undefined) {
           state.currentIndex = parseInt(target.dataset.index, 10);
           updateProgressCounter();
-          // Prefetch check
+          // Seamless continuous streaming: prefetch when within 3 cards of the bottom
           if (state.currentIndex >= state.items.length - 3 && state.hasMore && !state.isLoading) {
             loadBatch(false);
           }
@@ -441,7 +444,7 @@ const ReelsDeck = (() => {
               if (!isNaN(idx)) {
                 state.currentIndex = idx;
                 updateProgressCounter();
-                // Prefetch check: within 3 cards of the end
+                // Seamless continuous streaming: prefetch when within 3 cards of the bottom
                 if (state.currentIndex >= state.items.length - 3 && state.hasMore && !state.isLoading) {
                   loadBatch(false);
                 }

@@ -7,13 +7,26 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from typing import Any
+from uuid import UUID
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from ai_security_monitor.application.services.vault_feedback_service import (
+    vault_feedback_service,
+)
+from ai_security_monitor.core.auth import require_admin_auth
+from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.infrastructure.cache import response_cache
+from ai_security_monitor.infrastructure.database.unit_of_work import (
+    SqlAlchemyUnitOfWork,
+)
+from ai_security_monitor.presentation.api.limiter import limiter
 from ai_security_monitor.presentation.api.routers.entries import (
     query_serialized_entries,
 )
+
+logger = get_logger(__name__)
 
 reels_router = APIRouter(prefix="/reels")
 
@@ -185,7 +198,9 @@ def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
 
 
 @reels_router.get("", response_model=ReelsFeedResponse)
+@limiter.limit("60/minute")
 async def get_reels_feed(
+    request: Request,
     mode: str = Query("top", pattern="^(top|watchlist|china|all)$"),
     cursor: int = Query(0, ge=0),
     limit: int = Query(15, ge=1, le=50),
@@ -234,6 +249,38 @@ async def get_reels_feed(
 
 
 @reels_router.post("/{entry_id}/dismiss")
-async def dismiss_reel_card(entry_id: str) -> dict[str, Any]:
-    """Acknowledge dismissal of a card during quick-swipe triage."""
-    return {"status": "ok", "entry_id": entry_id, "dismissed": True}
+@limiter.limit("60/minute")
+async def dismiss_reel_card(
+    request: Request,
+    entry_id: str,
+    _auth: bool = Depends(require_admin_auth),
+) -> dict[str, Any]:
+    """Persistently dismiss an entry via soft-purge and update Rocchio negative vector centroid."""
+    try:
+        uid = UUID(entry_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid entry UUID")
+
+    async with SqlAlchemyUnitOfWork() as uow:
+        # Soft-delete the entry (sets is_purged=True, purged_at=now)
+        deleted = await uow.entries.delete(uid, hard_delete=False)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Entry not found")
+        await uow.commit()
+
+    # Invalidate cached feed responses
+    response_cache.invalidate_prefix("entries_")
+    response_cache.invalidate("total_unfiltered_count")
+
+    # Incrementally update personalization profile with negative feedback signal
+    try:
+        await vault_feedback_service.refresh_profile(force=True)
+    except Exception as exc:
+        logger.warning(f"Vault feedback profile refresh deferred: {exc}")
+
+    return {
+        "status": "ok",
+        "entry_id": str(uid),
+        "dismissed": True,
+        "persisted": True,
+    }

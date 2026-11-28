@@ -5,10 +5,16 @@ Unit tests for the Reels Deck API endpoints, card formatting, and page routes.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from ai_security_monitor.config.settings import settings
+from ai_security_monitor.domain.entities import Category, Entry, Source, SourceType
+from ai_security_monitor.infrastructure.database.unit_of_work import (
+    SqlAlchemyUnitOfWork,
+)
 from ai_security_monitor.presentation.api.main import create_app
 from ai_security_monitor.presentation.api.routers.reels import (
     _compute_time_ago,
@@ -123,10 +129,76 @@ async def test_reels_feed_endpoint():
         assert resp_all.status_code == 200
         assert resp_all.json()["mode"] == "all"
 
-        # Dismiss endpoint
-        resp_dismiss = await client.post("/api/reels/test-id-123/dismiss")
-        assert resp_dismiss.status_code == 200
-        assert resp_dismiss.json() == {"status": "ok", "entry_id": "test-id-123", "dismissed": True}
+
+@pytest.mark.asyncio
+async def test_dismiss_persistence_and_auth(monkeypatch):
+    """Verify dismissal persists soft-purge to database and enforces administrative auth when enabled."""
+    app = create_app()
+
+    # 1. Setup sample entry in isolated test DB
+    entry_id = uuid4()
+    source_id = uuid4()
+    source = Source(
+        id=source_id,
+        name="Dismissal Test Source",
+        category=Category.AI_MODELS,
+        type=SourceType.RSS,
+        url=f"https://test.ai/source-{source_id}",
+    )
+    entry = Entry(
+        id=entry_id,
+        source_id=source_id,
+        title="Candidate For Dismissal Triage",
+        url=f"https://test.ai/dismiss-{entry_id}",
+        content_hash=f"hash_{entry_id}",
+        summary="Entry to test soft-purge dismissal persistence.",
+        published_at=datetime.now(UTC),
+        category=Category.AI_MODELS,
+    )
+
+    async with SqlAlchemyUnitOfWork() as uow:
+        await uow.sources.add(source)
+        await uow.entries.add(entry)
+        await uow.commit()
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        # Invalid UUID
+        resp_inv = await client.post("/api/reels/not-a-uuid/dismiss")
+        assert resp_inv.status_code == 400
+
+        # Non-existent UUID
+        resp_missing = await client.post(f"/api/reels/{uuid4()}/dismiss")
+        assert resp_missing.status_code == 404
+
+        # Valid dismissal (no admin key configured in dev -> succeeds)
+        resp_ok = await client.post(f"/api/reels/{entry_id}/dismiss")
+        assert resp_ok.status_code == 200
+        data = resp_ok.json()
+        assert data["status"] == "ok"
+        assert data["entry_id"] == str(entry_id)
+        assert data["persisted"] is True
+
+        # Verify entry is soft-purged in DB
+        async with SqlAlchemyUnitOfWork() as uow:
+            persisted = await uow.entries.get(entry_id, include_purged=True)
+            assert persisted is not None
+            assert persisted.is_purged is True
+
+        # 2. Test Admin Auth requirement when key configured
+        monkeypatch.setattr(settings.api, "admin_api_key", "secret-reels-admin-key")
+
+        # Unauthenticated dismiss fails 401
+        resp_unauth = await client.post(f"/api/reels/{entry_id}/dismiss")
+        assert resp_unauth.status_code == 401
+
+        # Authenticated dismiss with X-Admin-Key succeeds
+        resp_auth = await client.post(
+            f"/api/reels/{entry_id}/dismiss",
+            headers={"X-Admin-Key": "secret-reels-admin-key"},
+        )
+        assert resp_auth.status_code == 200
 
 
 @pytest.mark.asyncio
