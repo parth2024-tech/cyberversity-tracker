@@ -11,8 +11,16 @@
       --amber: #f59e0b;
       --green: #10b981;
       --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, monospace;
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
     }
     * { box-sizing: border-box; }
+    html {
+      overflow-x: hidden;
+      -webkit-tap-highlight-color: transparent;
+    }
+    button, a, select {
+      touch-action: manipulation;
+    }
 
     body {
       background-color: var(--void);
@@ -417,5 +425,40 @@
   to {
     opacity: 1;
     transform: translateY(0);
+  }
+}
+
+/* Mobile Phone Optimizations (< 640px) */
+@media (max-width: 640px) {
+  #bg-canvas {
+    display: none !important;
+  }
+  .glass-panel {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: rgba(10, 14, 23, 0.96);
+  }
+  .feed-card {
+    animation: none !important;
+    content-visibility: visible;
+  }
+  .kpi-card {
+    padding: 10px 12px;
+  }
+  .kpi-number {
+    font-size: 22px;
+  }
+  .kpi-label {
+    font-size: 9px;
+    letter-spacing: 0.08em;
+  }
+  .feed-card-compact .card-title-compact {
+    white-space: normal !important;
+    display: -webkit-box !important;
+    -webkit-line-clamp: 2 !important;
+    -webkit-box-orient: vertical !important;
+  }
+  #mobile-dock {
+    padding-bottom: calc(0.4rem + var(--safe-bottom));
   }
 }

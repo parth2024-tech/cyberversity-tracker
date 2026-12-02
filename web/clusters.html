@@ -2,7 +2,7 @@
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Semantic Cluster Graph · Worldwide AI Ecosystem Radar</title>
   <meta name="description" content="Interactive semantic cluster topology mapping worldwide artificial intelligence breakthroughs, models, and open codebases across the 14-day freshness window.">
   <meta name="theme-color" content="#08090C">
@@ -51,22 +51,22 @@
 <body class="min-h-screen flex flex-col bg-obsidian text-slate-200">
 
   <!-- Header -->
-  <header class="border-b border-border bg-surface px-6 py-4 flex flex-wrap items-center justify-between gap-4">
-    <div class="flex items-center gap-3">
+  <header class="border-b border-border bg-surface px-3 sm:px-6 py-3 sm:py-4 flex flex-wrap items-center justify-between gap-3 sm:gap-4">
+    <div class="flex items-center gap-2 sm:gap-3">
       <a href="/" class="flex items-center gap-2 text-slate-100 hover:text-sky-400 transition-colors">
         <svg class="w-6 h-6 text-sky-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <circle cx="12" cy="12" r="10"></circle>
           <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"></path>
           <path d="M2 12h20"></path>
         </svg>
-        <span class="font-bold tracking-wider text-base font-mono">AETHERGUARD</span>
+        <span class="font-bold tracking-wider text-sm sm:text-base font-mono">AETHERGUARD</span>
       </a>
       <span class="text-slate-600">/</span>
-      <h1 class="text-sm font-semibold tracking-wide uppercase text-slate-300">Semantic Cluster Graph</h1>
+      <h1 class="text-xs sm:text-sm font-semibold tracking-wide uppercase text-slate-300">Semantic Cluster Graph</h1>
     </div>
 
     <!-- Live Telemetry Badges -->
-    <div class="flex items-center gap-4 text-xs font-mono">
+    <div class="flex flex-wrap items-center gap-2 sm:gap-4 text-[11px] sm:text-xs font-mono">
       <div id="statNodes" class="px-2.5 py-1 rounded bg-panel border border-border text-slate-300">Nodes: --</div>
       <div id="statEdges" class="px-2.5 py-1 rounded bg-panel border border-border text-slate-300">Edges: --</div>
       <div id="statClusters" class="px-2.5 py-1 rounded bg-panel border border-border text-slate-300">Clusters: --</div>
