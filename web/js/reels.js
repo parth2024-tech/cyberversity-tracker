@@ -12,11 +12,19 @@ const ReelsDeck = (() => {
     isLoading: false,
     currentIndex: 0,
     dismissedIds: new Set(),
+    reviewedIds: new Set(),
   };
 
   const scroller = document.getElementById('reels-scroller');
   const currentIdxEl = document.getElementById('deck-current-idx');
   const totalIdxEl = document.getElementById('deck-total-idx');
+  const queueListEl = document.getElementById('deck-queue-list');
+  const queueCountBadgeEl = document.getElementById('queue-count-badge');
+  const statReviewedEl = document.getElementById('stat-reviewed');
+  const statVaultedEl = document.getElementById('stat-vaulted');
+  const desktopDossierEl = document.getElementById('desktop-dossier');
+  const desktopDossierBodyEl = document.getElementById('desktop-dossier-body');
+  const inspectorStatusBadgeEl = document.getElementById('inspector-status-badge');
   const toastEl = document.getElementById('toast-banner');
   const toastTextEl = document.getElementById('toast-text');
   const toastUndoBtn = document.getElementById('toast-undo-btn');
@@ -24,6 +32,9 @@ const ReelsDeck = (() => {
   const dialogTitleEl = document.getElementById('dialog-title');
   const dialogContentEl = document.getElementById('dialog-content');
 
+  const dossierCache = new Map();
+  let clusterGraphPromise = null;
+  let inspectorDebounceTimer = null;
   let toastTimer = null;
   let pendingDismiss = null;
   let snapListenerAttached = false;
@@ -134,10 +145,90 @@ const ReelsDeck = (() => {
   }
 
   function updateProgressCounter() {
-    if (!currentIdxEl || !totalIdxEl) return;
-    const activeNum = state.items.length === 0 ? 0 : Math.min(state.currentIndex + 1, state.items.length);
-    currentIdxEl.textContent = activeNum;
-    totalIdxEl.textContent = state.items.length;
+    if (currentIdxEl && totalIdxEl) {
+      const activeNum = state.items.length === 0 ? 0 : Math.min(state.currentIndex + 1, state.items.length);
+      currentIdxEl.textContent = activeNum;
+      totalIdxEl.textContent = state.items.length;
+    }
+    const activeCard = state.items[state.currentIndex];
+    if (activeCard) {
+      state.reviewedIds.add(activeCard.id);
+    }
+    updateQueueActiveState();
+    updateSessionStats();
+  }
+
+  function dotClassForAccent(accentClass) {
+    if (accentClass === 'accent-violet') return 'dot-violet';
+    if (accentClass === 'accent-amber') return 'dot-amber';
+    if (accentClass === 'accent-green') return 'dot-green';
+    return 'dot-cyan';
+  }
+
+  function updateSessionStats() {
+    if (queueCountBadgeEl) {
+      queueCountBadgeEl.textContent = String(state.items.length);
+    }
+    if (statReviewedEl) {
+      const reviewedCount = state.items.filter((c) => state.reviewedIds.has(c.id)).length;
+      statReviewedEl.textContent = `${reviewedCount} / ${state.items.length}`;
+    }
+    if (statVaultedEl) {
+      const vaultedCount = state.items.filter((c) => Boolean(c.is_saved)).length;
+      statVaultedEl.textContent = String(vaultedCount);
+    }
+  }
+
+  function renderQueue() {
+    if (!queueListEl) return;
+    if (state.items.length === 0) {
+      queueListEl.innerHTML = `
+        <div style="font-family: var(--font-mono); font-size: 11px; color: #64748b; padding: 12px;">
+          No cards in current view.
+        </div>
+      `;
+      updateSessionStats();
+      return;
+    }
+
+    queueListEl.innerHTML = state.items
+      .map((card, idx) => {
+        const isActive = idx === state.currentIndex;
+        const num = String(idx + 1).padStart(2, '0');
+        const dotCls = dotClassForAccent(card.accent_class);
+        return `
+          <button type="button"
+                  class="queue-item ${isActive ? 'active' : ''}"
+                  data-queue-index="${idx}"
+                  data-entry-id="${escapeHtml(card.id)}"
+                  role="option"
+                  aria-selected="${isActive ? 'true' : 'false'}"
+                  onclick="ReelsDeck.scrollToCard(${idx})"
+                  title="${escapeHtml(card.title)}">
+            <span class="queue-idx">${num}</span>
+            <span class="queue-dot ${dotCls}"></span>
+            <span class="queue-title">${escapeHtml(card.title)}</span>
+            <span class="queue-age">${escapeHtml(card.time_ago)}</span>
+          </button>
+        `;
+      })
+      .join('');
+
+    updateSessionStats();
+  }
+
+  function updateQueueActiveState() {
+    if (!queueListEl) return;
+    const rows = queueListEl.querySelectorAll('.queue-item');
+    rows.forEach((row) => {
+      const idx = parseInt(row.dataset.queueIndex || '-1', 10);
+      const isActive = idx === state.currentIndex;
+      row.classList.toggle('active', isActive);
+      row.setAttribute('aria-selected', isActive ? 'true' : 'false');
+      if (isActive && window.innerWidth >= 1280) {
+        row.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    });
   }
 
   function badgeClassForCategory(cat) {
@@ -224,7 +315,7 @@ const ReelsDeck = (() => {
               <span class="action-label">${isSaved ? 'Vaulted' : 'Save'}</span>
             </div>
 
-            <div class="action-item">
+            <div class="action-item dossier-action-item">
               <button type="button"
                       class="action-btn"
                       onclick="ReelsDeck.openDeepDive('${escapeHtml(card.id)}')"
@@ -360,8 +451,16 @@ const ReelsDeck = (() => {
       }
 
       updateProgressCounter();
+      renderQueue();
       setupObserver();
       if (window.lucide) lucide.createIcons();
+
+      const activeCard = state.items[state.currentIndex];
+      if (activeCard) {
+        syncDesktopDossier(activeCard.id, { immediate: reset });
+      } else {
+        renderEmptyDesktopDossier();
+      }
 
       if (reset && state.items.length < 5 && state.hasMore) {
         state.isLoading = false;
@@ -397,6 +496,7 @@ const ReelsDeck = (() => {
     const nextSavedState = card ? !card.is_saved : true;
 
     if (card) card.is_saved = nextSavedState;
+    updateSessionStats();
     if (btn) {
       btn.classList.toggle('saved', nextSavedState);
       const label = btn.nextElementSibling;
@@ -454,8 +554,10 @@ const ReelsDeck = (() => {
       element.style.display = '';
       reindexRenderedCards();
       state.currentIndex = insertIdx;
+      renderQueue();
       updateProgressCounter();
       element.scrollIntoView({ behavior: 'smooth' });
+      syncDesktopDossier(card.id, { immediate: true });
     }
 
     showToast('Restored card', { durationMs: 1600 });
@@ -479,7 +581,14 @@ const ReelsDeck = (() => {
     reindexRenderedCards();
 
     state.currentIndex = Math.min(index, Math.max(state.items.length - 1, 0));
+    renderQueue();
     updateProgressCounter();
+    const nextCard = state.items[state.currentIndex];
+    if (nextCard) {
+      syncDesktopDossier(nextCard.id, { immediate: false });
+    } else {
+      renderEmptyDesktopDossier();
+    }
 
     if (state.currentIndex >= state.items.length - 3 && state.hasMore && !state.isLoading) {
       loadBatch(false);
@@ -596,6 +705,226 @@ const ReelsDeck = (() => {
     }
   }
 
+  function renderEmptyDesktopDossier() {
+    if (!desktopDossierBodyEl) return;
+    if (inspectorStatusBadgeEl) inspectorStatusBadgeEl.textContent = 'IDLE';
+    desktopDossierBodyEl.innerHTML = `
+      <div style="font-family: var(--font-mono); font-size: 12px; color: #64748b; padding: 8px 0;">
+        No active card selected. Switch feed mode or scroll the center stage.
+      </div>
+    `;
+  }
+
+  function getClusterGraph() {
+    if (!clusterGraphPromise) {
+      clusterGraphPromise = fetch('/api/clusters/graph?days=14&max_nodes=120')
+        .then((r) => (r.ok ? r.json() : null))
+        .catch(() => null);
+    }
+    return clusterGraphPromise;
+  }
+
+  function findRelatedClusterItems(clusterGraph, entryId) {
+    if (!clusterGraph || !Array.isArray(clusterGraph.nodes)) {
+      return { clusterLabel: null, items: [] };
+    }
+    const targetNode = clusterGraph.nodes.find((n) => n.id === entryId);
+    if (!targetNode) return { clusterLabel: null, items: [] };
+
+    const clusterLabel = targetNode.cluster_label || null;
+    let related = [];
+
+    if (targetNode.cluster_id) {
+      related = clusterGraph.nodes.filter(
+        (n) => n.id !== entryId && n.cluster_id === targetNode.cluster_id
+      );
+    }
+
+    if (related.length === 0 && Array.isArray(clusterGraph.edges)) {
+      const neighborIds = new Set();
+      clusterGraph.edges.forEach((ed) => {
+        if (ed.source === entryId) neighborIds.add(ed.target);
+        else if (ed.target === entryId) neighborIds.add(ed.source);
+      });
+      related = clusterGraph.nodes.filter((n) => neighborIds.has(n.id));
+    }
+
+    return { clusterLabel, items: related.slice(0, 4) };
+  }
+
+  function renderDesktopDossierContent(card, payload) {
+    if (!desktopDossierBodyEl) return;
+    const { entry, deep, cluster } = payload;
+    const analysis = (entry && entry.analysis) || {};
+    const council = (deep && deep.council) || null;
+
+    const heatVal =
+      card && typeof card.heat_score === 'number' && card.heat_score > 0
+        ? card.heat_score.toFixed(1)
+        : analysis.threat_velocity !== undefined
+          ? `${analysis.threat_velocity}`
+          : '—';
+    const blastVal =
+      analysis.blast_radius_score !== undefined && analysis.blast_radius_score !== null
+        ? Number(analysis.blast_radius_score).toFixed(1)
+        : '—';
+    const verifVal = (card && card.verification_badge) || 'Verified';
+
+    const deepSummary =
+      (deep && deep.executive_summary) ||
+      analysis.capability_summary ||
+      (entry && entry.summary) ||
+      'No deep summary available.';
+
+    const councilText =
+      (council && (council.consensus_summary || council.final_verdict || council.verdict || council.critique)) ||
+      analysis.actionable_insight ||
+      null;
+
+    const councilVerdictBadge =
+      council && council.decision
+        ? `<span class="pane-badge" style="margin-left:auto;">${escapeHtml(council.decision)}</span>`
+        : '';
+
+    const tags = Array.from(
+      new Set([
+        ...((card && card.entities) || []),
+        ...((entry && entry.tags) || []),
+      ])
+    ).slice(0, 10);
+
+    const tagsHtml = tags.length
+      ? tags.map((t) => `<span class="entity-tag">${escapeHtml(t)}</span>`).join('')
+      : '<span style="font-size:11px; color:#64748b;">No entity tags</span>';
+
+    const relatedHtml =
+      cluster && cluster.items && cluster.items.length > 0
+        ? cluster.items
+            .map(
+              (item) => `
+              <a href="${escapeHtml(item.url || '#')}" target="_blank" rel="noopener noreferrer" class="cluster-link" title="${escapeHtml(item.title)}">
+                <span class="cluster-link-title">${escapeHtml(item.title)}</span>
+                <span style="font-family:var(--font-mono); font-size:10px; color:var(--cyan); flex-shrink:0;">↗</span>
+              </a>`
+            )
+            .join('')
+        : `<div style="font-size:11px; color:#64748b;">No sibling cluster items in 14d graph.</div>`;
+
+    if (inspectorStatusBadgeEl) inspectorStatusBadgeEl.textContent = 'LIVE';
+
+    desktopDossierBodyEl.innerHTML = `
+      <div class="inspector-card">
+        <div class="inspector-label">Signal Telemetry</div>
+        <div style="font-size:13px; font-weight:700; color:#f8fafc; line-height:1.35;">
+          ${escapeHtml((entry && entry.title) || (card && card.title) || 'Intelligence Entry')}
+        </div>
+        <div class="telemetry-grid">
+          <div class="telemetry-cell">
+            <span class="telemetry-key">Heat / Vel</span>
+            <span class="telemetry-val" style="color:var(--cyan);">${escapeHtml(heatVal)}</span>
+          </div>
+          <div class="telemetry-cell">
+            <span class="telemetry-key">Blast Rad</span>
+            <span class="telemetry-val" style="color:var(--amber);">${escapeHtml(blastVal)}</span>
+          </div>
+          <div class="telemetry-cell">
+            <span class="telemetry-key">Signal</span>
+            <span class="telemetry-val" style="font-size:11px; color:var(--green);">${escapeHtml(verifVal)}</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="inspector-card">
+        <div class="inspector-label">Deep Analysis</div>
+        <p style="margin:0; font-size:12.5px; line-height:1.55; color:#cbd5e1;">
+          ${escapeHtml(deepSummary)}
+        </p>
+      </div>
+
+      ${
+        councilText
+          ? `<div class="inspector-card" style="border-color: rgba(139, 92, 246, 0.28);">
+              <div style="display:flex; align-items:center; gap:6px;">
+                <span class="inspector-label" style="color:#c4b5fd;">Council & Insight</span>
+                ${councilVerdictBadge}
+              </div>
+              <p style="margin:0; font-size:12.5px; line-height:1.55; color:#e2e8f0;">
+                ${escapeHtml(councilText)}
+              </p>
+            </div>`
+          : ''
+      }
+
+      <div class="inspector-card">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+          <span class="inspector-label">Related Cluster</span>
+          ${cluster && cluster.clusterLabel ? `<span style="font-family:var(--font-mono); font-size:10px; color:#94a3b8;">${escapeHtml(cluster.clusterLabel)}</span>` : ''}
+        </div>
+        <div style="display:flex; flex-direction:column; gap:6px;">
+          ${relatedHtml}
+        </div>
+      </div>
+
+      <div class="inspector-card">
+        <div class="inspector-label">Entities & Stack</div>
+        <div class="entity-tags-row">
+          ${tagsHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function syncDesktopDossier(entryId, { immediate = false } = {}) {
+    if (!desktopDossierEl || !desktopDossierBodyEl) return;
+    if (window.innerWidth < 900) return;
+
+    clearTimeout(inspectorDebounceTimer);
+
+    const run = async () => {
+      const card = state.items.find((c) => c.id === entryId);
+      if (!card) return;
+
+      if (dossierCache.has(entryId)) {
+        renderDesktopDossierContent(card, dossierCache.get(entryId));
+        return;
+      }
+
+      if (inspectorStatusBadgeEl) inspectorStatusBadgeEl.textContent = 'SYNCING';
+      desktopDossierBodyEl.innerHTML = `
+        <div style="font-family: var(--font-mono); font-size: 12px; color: var(--cyan); display:flex; align-items:center; gap:8px; padding:12px 0;">
+          <i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i>
+          <span>Syncing live dossier...</span>
+        </div>
+      `;
+      if (window.lucide) lucide.createIcons();
+
+      const [entryRes, deepRes, clusterRes] = await Promise.allSettled([
+        fetch(`/api/entries/${encodeURIComponent(entryId)}`).then((r) => (r.ok ? r.json() : null)),
+        fetch(`/api/entries/${encodeURIComponent(entryId)}/deep-analysis`).then((r) => (r.ok ? r.json() : null)),
+        getClusterGraph(),
+      ]);
+
+      const entry = entryRes.status === 'fulfilled' ? entryRes.value : null;
+      const deep = deepRes.status === 'fulfilled' ? deepRes.value : null;
+      const clusterGraph = clusterRes.status === 'fulfilled' ? clusterRes.value : null;
+      const cluster = findRelatedClusterItems(clusterGraph, entryId);
+
+      const payload = { entry, deep, cluster };
+      dossierCache.set(entryId, payload);
+
+      const currentActive = state.items[state.currentIndex];
+      if (currentActive && currentActive.id === entryId) {
+        renderDesktopDossierContent(card, payload);
+      }
+    };
+
+    if (immediate) {
+      run();
+    } else {
+      inspectorDebounceTimer = setTimeout(run, 250);
+    }
+  }
+
   function closeDeepDive() {
     if (dialogEl && dialogEl.open) {
       dialogEl.close();
@@ -629,6 +958,10 @@ const ReelsDeck = (() => {
             if (target && target.dataset.index !== undefined) {
               state.currentIndex = parseInt(target.dataset.index, 10);
               updateProgressCounter();
+              const activeCard = state.items[state.currentIndex];
+              if (activeCard) {
+                syncDesktopDossier(activeCard.id);
+              }
               if (state.currentIndex >= state.items.length - 3 && state.hasMore && !state.isLoading) {
                 loadBatch(false);
               }
@@ -646,6 +979,10 @@ const ReelsDeck = (() => {
               if (!isNaN(idx)) {
                 state.currentIndex = idx;
                 updateProgressCounter();
+                const activeCard = state.items[state.currentIndex];
+                if (activeCard) {
+                  syncDesktopDossier(activeCard.id);
+                }
                 if (state.currentIndex >= state.items.length - 3 && state.hasMore && !state.isLoading) {
                   loadBatch(false);
                 }
@@ -669,20 +1006,36 @@ const ReelsDeck = (() => {
 
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) return;
 
-      if (e.key === 'ArrowDown' || e.key === 'j') {
+      if (e.key === 'ArrowDown' || e.key === 'j' || e.key === 'J') {
         e.preventDefault();
         scrollToCard(state.currentIndex + 1);
-      } else if (e.key === 'ArrowUp' || e.key === 'k') {
+      } else if (e.key === 'ArrowUp' || e.key === 'k' || e.key === 'K') {
         e.preventDefault();
         scrollToCard(state.currentIndex - 1);
       } else if (e.key === 's' || e.key === 'S') {
         e.preventDefault();
         const activeCard = state.items[state.currentIndex];
         if (activeCard) toggleVault(activeCard.id);
+      } else if (e.key === 'x' || e.key === 'X') {
+        e.preventDefault();
+        const activeCard = state.items[state.currentIndex];
+        if (activeCard) skipCard(activeCard.id);
+      } else if (e.key === 'o' || e.key === 'O') {
+        e.preventDefault();
+        const activeCard = state.items[state.currentIndex];
+        if (activeCard && activeCard.url) {
+          window.open(activeCard.url, '_blank', 'noopener,noreferrer');
+        }
       } else if (e.key === 'Enter') {
         e.preventDefault();
         const activeCard = state.items[state.currentIndex];
-        if (activeCard) openDeepDive(activeCard.id);
+        if (activeCard) {
+          if (window.innerWidth >= 900) {
+            syncDesktopDossier(activeCard.id, { immediate: true });
+          } else {
+            openDeepDive(activeCard.id);
+          }
+        }
       }
     });
 
@@ -705,6 +1058,7 @@ const ReelsDeck = (() => {
     undoPendingDismiss,
     hideToast,
     shareCard,
+    scrollToCard,
     openDeepDive,
     closeDeepDive,
     loadBatch,
