@@ -3,7 +3,7 @@
  * Provides offline caching, App Shell resiliency, and background fetch support.
  */
 
-const CACHE_NAME = 'aetherguard-pwa-v6';
+const CACHE_NAME = 'aetherguard-pwa-v7';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -11,6 +11,7 @@ const PRECACHE_ASSETS = [
   '/reels',
   '/reels.html',
   '/js/reels.js',
+  '/js/treemap.js',
   '/privacy',
   '/terms',
   '/manifest.json',
@@ -99,7 +100,8 @@ self.addEventListener('fetch', (event) => {
     url.pathname === '/reels' ||
     url.pathname === '/reels/' ||
     url.pathname.endsWith('.html') ||
-    url.pathname === '/js/reels.js';
+    url.pathname === '/js/reels.js' ||
+    url.pathname === '/js/treemap.js';
 
   if (isHtmlOrReelsAsset) {
     event.respondWith(
@@ -122,7 +124,7 @@ self.addEventListener('fetch', (event) => {
           }
         }, 2500);
 
-        fetch(request)
+        fetch(request, { cache: 'no-cache' })
           .then((response) => {
             if (!settled) {
               settled = true;

@@ -4,15 +4,17 @@ Reels API router — high-velocity, card-ready intelligence deck for silent, one
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter, defaultdict, deque
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
+from sqlalchemy import func, select
 
 from ai_security_monitor.application.services.vault_feedback_service import (
     vault_feedback_service,
@@ -20,6 +22,12 @@ from ai_security_monitor.application.services.vault_feedback_service import (
 from ai_security_monitor.core.auth import require_admin_auth
 from ai_security_monitor.core.logging import get_logger
 from ai_security_monitor.infrastructure.cache import response_cache
+from ai_security_monitor.infrastructure.database.models import (
+    ClaimModel,
+    CouncilReviewModel,
+    DocumentModel,
+    EventDocumentModel,
+)
 from ai_security_monitor.infrastructure.database.unit_of_work import (
     SqlAlchemyUnitOfWork,
 )
@@ -102,6 +110,56 @@ class ReelsFeedResponse(BaseModel):
     has_more: bool = False
     mode: str = "top"
     total: int = 0
+
+
+HeatmapSector = Literal[
+    "SECURITY & THREATS",
+    "MODELS & RESEARCH",
+    "REPOS & TOOLS",
+    "CHINA & POLICY",
+]
+HeatmapVerdictState = Literal["threat", "signal", "mixed", "hype"]
+HeatmapVerdictSource = Literal["council", "epistemic", "heuristic"]
+
+
+class CouncilVoice(BaseModel):
+    persona: str
+    take: str
+
+
+class HeatmapTile(BaseModel):
+    id: str
+    ticker: str
+    title: str
+    summary: str = ""
+    source_name: str
+    time_ago: str
+    published_at: str | None = None
+    url: str
+    category: str
+    sector: HeatmapSector
+    verdict_state: HeatmapVerdictState
+    verdict_source: HeatmapVerdictSource
+    area_weight: float
+    velocity: int = 0
+    blast_radius: float = 0.0
+    cluster_count: int = 1
+    bullets: list[str]
+    entities: list[str]
+    council_voices: list[CouncilVoice]
+    is_saved: bool = False
+    verification_badge: str
+    lang_tag: str | None = None
+    stars: int | None = None
+
+
+class HeatmapResponse(BaseModel):
+    items: list[HeatmapTile]
+    requested_window_hours: int
+    effective_window_hours: int
+    group_by: str
+    total_candidates: int
+    sector_counts: dict[str, int]
 
 
 def _compute_time_ago(dt_iso: str | None) -> str:
@@ -507,6 +565,451 @@ async def get_reels_feed(
         has_more=has_more,
         mode=mode,
         total=total,
+    )
+
+
+_CVE_RE = re.compile(r"\b(CVE-\d{4}-\d{4,7})\b", re.I)
+_STOPWORDS = frozenset(
+    {
+        "the",
+        "a",
+        "an",
+        "and",
+        "or",
+        "for",
+        "with",
+        "in",
+        "on",
+        "of",
+        "to",
+        "from",
+        "by",
+        "via",
+        "as",
+        "is",
+        "are",
+        "new",
+        "introducing",
+        "announcing",
+        "release",
+        "released",
+    }
+)
+_POLICY_RE = re.compile(
+    r"\b(policy|regulation|regulatory|governance|eu ai act|executive order|compliance|lawmakers|senate|ministry)\b",
+    re.I,
+)
+
+
+def _synthesize_ticker(entry: dict[str, Any], entities: list[str]) -> str:
+    """Synthesize a crisp <= 22-char ticker from CVE, repo name, or entity + headline."""
+    title = str(entry.get("title") or "").strip()
+    summary = str(entry.get("summary") or "")
+    url = str(entry.get("url") or "").strip()
+
+    cve_match = _CVE_RE.search(f"{title} {summary[:300]}")
+    if cve_match:
+        return cve_match.group(1).upper()[:22]
+
+    if url:
+        parsed = urlparse(url)
+        host = parsed.netloc.lower().removeprefix("www.")
+        parts = [p for p in parsed.path.strip("/").split("/") if p]
+        if host in ("github.com", "huggingface.co", "modelscope.cn") and len(parts) >= 2:
+            repo = parts[1] if parts[0] not in ("models", "datasets", "spaces") else (parts[2] if len(parts) >= 3 else parts[1])
+            repo_clean = re.sub(r"[^A-Za-z0-9._-]+", "", repo)
+            if repo_clean:
+                return repo_clean[:22]
+
+    salient_words = [
+        w
+        for w in re.findall(r"[A-Za-z0-9][A-Za-z0-9._-]*", title)
+        if w.lower() not in _STOPWORDS and len(w) > 1
+    ]
+
+    if entities:
+        top_ent = re.sub(r"\s+", " ", str(entities[0]).strip())
+        if len(top_ent) >= 3:
+            if len(top_ent) <= 14 and salient_words:
+                for w in salient_words:
+                    if w.lower() not in top_ent.lower():
+                        candidate = f"{top_ent} {w}"
+                        if len(candidate) <= 22:
+                            return candidate
+                        break
+            return top_ent[:22].rstrip()
+
+    if salient_words:
+        out: list[str] = []
+        total_len = 0
+        for w in salient_words:
+            add_len = len(w) + (1 if out else 0)
+            if total_len + add_len > 22:
+                break
+            out.append(w)
+            total_len += add_len
+        if out:
+            return " ".join(out)
+
+    return (title[:22] or "AI-SIGNAL").strip()
+
+
+def _assign_heatmap_sector(entry: dict[str, Any]) -> HeatmapSector:
+    """Map an entry into one of 4 Finviz-style macro sectors."""
+    cat = str(entry.get("category") or "ai_tech").lower()
+    analysis = entry.get("analysis") or {}
+    title = str(entry.get("title") or "")
+    region = str(entry.get("region") or "").lower()
+    country = str(entry.get("country") or "").upper()
+
+    if (
+        cat in ("vulnerabilities", "cybersecurity", "exploits_tricks")
+        or bool(analysis.get("is_pre_cve_warning"))
+        or bool(_CVE_RE.search(title))
+    ):
+        return "SECURITY & THREATS"
+
+    if region == "china" or country in ("CN", "TW", "HK") or _POLICY_RE.search(title):
+        return "CHINA & POLICY"
+
+    if _is_repo_release_entry(entry) or cat in ("github_trending", "cyber_tools"):
+        return "REPOS & TOOLS"
+
+    return "MODELS & RESEARCH"
+
+
+def _classify_heatmap_verdict(
+    entry: dict[str, Any],
+    council_review: dict[str, Any] | None,
+    claim_count: int,
+) -> tuple[HeatmapVerdictState, HeatmapVerdictSource]:
+    """Classify entry into (verdict_state, verdict_source) cascading council -> epistemic -> heuristic."""
+    cat = str(entry.get("category") or "ai_tech").lower()
+    analysis = entry.get("analysis") or {}
+    meta = entry.get("metadata") or {}
+    velocity = int(entry.get("threat_velocity") or analysis.get("threat_velocity") or 0)
+    blast = float(analysis.get("blast_radius_score") or 0.0)
+    is_security = cat in ("vulnerabilities", "cybersecurity", "exploits_tricks") or bool(
+        analysis.get("is_pre_cve_warning")
+    )
+
+    # 1. Council review cascade
+    if council_review is not None:
+        verdict_str = str(council_review.get("consensus_verdict") or "").lower()
+        score = float(council_review.get("consensus_score") or 0.0)
+        if is_security or "threat" in verdict_str or "critical" in verdict_str:
+            return "threat", "council"
+        if "reject" in verdict_str or "hype" in verdict_str or score < 0.45:
+            return "hype", "council"
+        if score >= 0.70 or "approve" in verdict_str or "high" in verdict_str:
+            return "signal", "council"
+        return "mixed", "council"
+
+    # 2. Epistemic cascade (ClaimVerifier / BlastRadiusAnalyzer)
+    analysis_model = str(analysis.get("model") or "").lower()
+    has_epistemic = claim_count > 0 or blast > 0.0 or analysis_model in (
+        "blast_radius",
+        "epistemic",
+        "ollama",
+        "groq",
+    )
+    if has_epistemic:
+        if is_security or blast >= 80.0:
+            return "threat", "epistemic"
+        if velocity >= 75 or blast >= 55.0 or claim_count >= 2:
+            return "signal", "epistemic"
+        if velocity >= 45 or blast >= 30.0:
+            return "mixed", "epistemic"
+        return "hype", "epistemic"
+
+    # 3. Heuristic fallback
+    stars = int(meta.get("stars") or 0)
+    if is_security:
+        return "threat", "heuristic"
+    if velocity >= 70 or stars >= 1000:
+        return "signal", "heuristic"
+    if velocity >= 40:
+        return "mixed", "heuristic"
+    return "hype", "heuristic"
+
+
+def _extract_council_voices(
+    entry: dict[str, Any],
+    council_review: dict[str, Any] | None,
+) -> list[CouncilVoice]:
+    """Extract up to 3 concise persona takes (Cynic, Threat Hunter, Strategist) with deterministic fallbacks."""
+    voices: list[CouncilVoice] = []
+    if council_review and isinstance(council_review.get("persona_evaluations"), dict):
+        evals = council_review["persona_evaluations"]
+        persona_map = (
+            ("Cynic", ("Cynic", "Skeptic")),
+            ("Threat Hunter", ("Threat Hunter", "Architect", "Domain Specialist")),
+            ("Strategist", ("Strategist", "Practitioner")),
+        )
+        for display_name, keys in persona_map:
+            for k in keys:
+                ev = evals.get(k)
+                if isinstance(ev, dict):
+                    obs = ev.get("observations") or ev.get("reservations") or []
+                    text = ""
+                    if isinstance(obs, list) and obs:
+                        text = str(obs[0]).strip()
+                    elif isinstance(ev.get("summary"), str):
+                        text = ev["summary"].strip()
+                    if text:
+                        voices.append(CouncilVoice(persona=display_name, take=text[:140]))
+                        break
+
+    analysis = entry.get("analysis") or {}
+    if len(voices) < 3:
+        existing = {v.persona for v in voices}
+        brief = analysis.get("decision_brief")
+        if isinstance(brief, dict):
+            fallback_pairs = (
+                ("Cynic", brief.get("skeptic_note") or brief.get("risk")),
+                ("Threat Hunter", brief.get("technical_impact") or brief.get("signal")),
+                ("Strategist", brief.get("action") or brief.get("recommendation")),
+            )
+            for persona, val in fallback_pairs:
+                if persona not in existing and isinstance(val, str) and val.strip():
+                    voices.append(CouncilVoice(persona=persona, take=val.strip()[:140]))
+                    existing.add(persona)
+
+    if len(voices) < 3:
+        existing = {v.persona for v in voices}
+        bullets = _extract_bullets(entry)
+        fallbacks = (
+            ("Cynic", analysis.get("risk_assessment") or (bullets[0] if bullets else None)),
+            ("Threat Hunter", analysis.get("attack_vector") or (bullets[1] if len(bullets) > 1 else None)),
+            ("Strategist", analysis.get("mitigation") or (bullets[-1] if bullets else None)),
+        )
+        for persona, val in fallbacks:
+            if (
+                persona not in existing
+                and isinstance(val, str)
+                and val.strip()
+                and not _is_generic_boilerplate(val)
+            ):
+                voices.append(CouncilVoice(persona=persona, take=val.strip()[:140]))
+                existing.add(persona)
+
+    return voices[:3]
+
+
+def _normalize_area_weights(raw_weights: list[float]) -> list[float]:
+    """Linearly map raw log-scaled weights onto [1.0, 8.0] so max:min area ratio <= 8:1."""
+    if not raw_weights:
+        return []
+    min_w = min(raw_weights)
+    max_w = max(raw_weights)
+    if max_w <= min_w:
+        return [4.0 for _ in raw_weights]
+    span = max_w - min_w
+    return [round(1.0 + 7.0 * ((w - min_w) / span), 3) for w in raw_weights]
+
+
+@reels_router.get("/heatmap", response_model=HeatmapResponse)
+@limiter.limit("60/minute")
+async def get_reels_heatmap(
+    request: Request,
+    window_hours: int = Query(24, ge=1, le=336),
+    limit: int = Query(28, ge=1, le=60),
+    group_by: str = Query("sector", pattern="^(sector|flat)$"),
+) -> HeatmapResponse:
+    """Read-only Finviz-style Signal Heatmap feed with bounded 8:1 area weights and 4-state verdicts."""
+    effective_window = window_hours
+    fetch_limit = min(max(limit * 4, 60), 140)
+
+    entries, _ = await query_serialized_entries(
+        category="all",
+        sort_by="velocity",
+        watchlist_only=False,
+        region=None,
+        hours=effective_window,
+        limit=fetch_limit,
+        offset=0,
+    )
+
+    if len(entries) < 8 and effective_window < 72:
+        effective_window = 72
+        entries, _ = await query_serialized_entries(
+            category="all",
+            sort_by="velocity",
+            watchlist_only=False,
+            region=None,
+            hours=effective_window,
+            limit=fetch_limit,
+            offset=0,
+        )
+
+    # Filter noise, dedupe, enforce max_per_source=2 and ~30% repo cap
+    max_per_source = 2
+    max_repo_items = max(1, int(round(limit * 0.30)))
+    seen_keys: set[str] = set()
+    source_counts: Counter[str] = Counter()
+    selected_entries: list[dict[str, Any]] = []
+    repo_count = 0
+
+    for e in entries:
+        if _is_offtopic_noise(e):
+            continue
+        dedupe_key = _entry_dedupe_key(e)
+        if dedupe_key in seen_keys:
+            continue
+        src_name = str(e.get("source_name") or "Global AI Radar")
+        if source_counts[src_name] >= max_per_source:
+            continue
+
+        is_repo = _is_repo_release_entry(e)
+        if is_repo and repo_count >= max_repo_items:
+            continue
+
+        seen_keys.add(dedupe_key)
+        source_counts[src_name] += 1
+        if is_repo:
+            repo_count += 1
+        selected_entries.append(e)
+        if len(selected_entries) >= limit:
+            break
+
+    # Read-only batch DB lookup for CouncilReviewModel, ClaimModel, and EventDocumentModel cluster counts
+    entry_ids = [str(e.get("id")) for e in selected_entries if e.get("id")]
+    council_map: dict[str, dict[str, Any]] = {}
+    claim_counts: dict[str, int] = {}
+    cluster_counts: dict[str, int] = {}
+
+    if entry_ids:
+        try:
+            async with SqlAlchemyUnitOfWork() as uow:
+                c_stmt = (
+                    select(CouncilReviewModel)
+                    .where(CouncilReviewModel.entry_id.in_(entry_ids))
+                    .order_by(CouncilReviewModel.created_at.desc())
+                )
+                c_res = await uow.session.execute(c_stmt)
+                for row in c_res.scalars():
+                    if row.entry_id not in council_map:
+                        council_map[row.entry_id] = {
+                            "consensus_verdict": row.consensus_verdict,
+                            "consensus_score": row.consensus_score,
+                            "consensus_summary": row.consensus_summary,
+                            "persona_evaluations": row.persona_evaluations,
+                        }
+
+                ev_stmt = (
+                    select(
+                        DocumentModel.entry_id,
+                        EventDocumentModel.event_id,
+                    )
+                    .join(
+                        EventDocumentModel,
+                        EventDocumentModel.doc_id == DocumentModel.id,
+                    )
+                    .where(DocumentModel.entry_id.in_(entry_ids))
+                )
+                ev_res = await uow.session.execute(ev_stmt)
+                entry_to_event: dict[str, str] = {}
+                for eid, evid in ev_res.all():
+                    if eid and evid:
+                        entry_to_event[eid] = evid
+
+                if entry_to_event:
+                    event_ids = list(set(entry_to_event.values()))
+                    cnt_stmt = (
+                        select(
+                            EventDocumentModel.event_id,
+                            func.count(EventDocumentModel.id),
+                        )
+                        .where(EventDocumentModel.event_id.in_(event_ids))
+                        .group_by(EventDocumentModel.event_id)
+                    )
+                    cnt_res = await uow.session.execute(cnt_stmt)
+                    ev_doc_counts = dict(cnt_res.all())
+
+                    cl_stmt = (
+                        select(ClaimModel.event_id, func.count(ClaimModel.id))
+                        .where(ClaimModel.event_id.in_(event_ids))
+                        .group_by(ClaimModel.event_id)
+                    )
+                    cl_res = await uow.session.execute(cl_stmt)
+                    ev_claim_counts = dict(cl_res.all())
+
+                    for eid, evid in entry_to_event.items():
+                        cluster_counts[eid] = max(1, int(ev_doc_counts.get(evid, 1)))
+                        claim_counts[eid] = int(ev_claim_counts.get(evid, 0))
+        except Exception as db_exc:
+            logger.debug(f"Heatmap read-only enrichment fallback: {db_exc}")
+
+    # Compute raw log-scaled weights: log1p(velocity) + 0.35 * log1p(cluster_count)
+    raw_weights: list[float] = []
+    for e in selected_entries:
+        eid = str(e.get("id") or "")
+        analysis = e.get("analysis") or {}
+        vel = max(0, int(e.get("threat_velocity") or analysis.get("threat_velocity") or 0))
+        ccount = cluster_counts.get(eid, 1)
+        raw_weights.append(math.log1p(vel) + 0.35 * math.log1p(ccount))
+
+    normalized_weights = _normalize_area_weights(raw_weights)
+
+    tiles: list[HeatmapTile] = []
+    sector_counter: Counter[str] = Counter()
+
+    for idx, e in enumerate(selected_entries):
+        eid = str(e.get("id") or "")
+        card = _format_reel_card(e)
+        analysis = e.get("analysis") or {}
+        vel = int(e.get("threat_velocity") or analysis.get("threat_velocity") or 0)
+        blast = float(analysis.get("blast_radius_score") or 0.0)
+        ccount = cluster_counts.get(eid, 1)
+        sector = _assign_heatmap_sector(e)
+        sector_counter[sector] += 1
+
+        council_rev = council_map.get(eid)
+        verdict_state, verdict_source = _classify_heatmap_verdict(
+            e, council_rev, claim_counts.get(eid, 0)
+        )
+        ticker = _synthesize_ticker(e, card.entities)
+        voices = _extract_council_voices(e, council_rev)
+        weight = normalized_weights[idx]
+
+        tiles.append(
+            HeatmapTile(
+                id=card.id,
+                ticker=ticker,
+                title=card.title,
+                summary=card.summary,
+                source_name=card.source_name,
+                time_ago=card.time_ago,
+                published_at=card.published_at,
+                url=card.url,
+                category=card.category,
+                sector=sector,
+                verdict_state=verdict_state,
+                verdict_source=verdict_source,
+                area_weight=weight,
+                velocity=vel,
+                blast_radius=blast,
+                cluster_count=ccount,
+                bullets=card.bullets,
+                entities=card.entities,
+                council_voices=voices,
+                is_saved=card.is_saved,
+                verification_badge=card.verification_badge,
+                lang_tag=card.lang_tag,
+                stars=card.stars,
+            )
+        )
+
+    # Deterministic sort: (area_weight DESC, entry_id ASC)
+    tiles.sort(key=lambda t: (-t.area_weight, t.id))
+
+    return HeatmapResponse(
+        items=tiles,
+        requested_window_hours=window_hours,
+        effective_window_hours=effective_window,
+        group_by=group_by,
+        total_candidates=len(entries),
+        sector_counts=dict(sector_counter),
     )
 
 
