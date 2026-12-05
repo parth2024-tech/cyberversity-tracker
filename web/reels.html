@@ -180,7 +180,326 @@
       font-weight: 700;
     }
 
-    /* Main Deck Scroller */
+    /* Desktop Signal Heatmap Shell (>= 900px) */
+    #heatmap-shell {
+      display: none;
+    }
+
+    .heatmap-controls {
+      display: none;
+    }
+
+    @media (min-width: 900px) {
+      .filter-pills,
+      #reels-scroller {
+        display: none !important;
+      }
+
+      .heatmap-controls {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: nowrap;
+      }
+
+      #heatmap-shell {
+        position: relative;
+        z-index: 10;
+        margin-top: calc(var(--header-height) + var(--safe-top));
+        width: 100%;
+        height: calc(100dvh - var(--header-height) - var(--safe-top));
+        display: flex;
+        flex-direction: column;
+        padding: 8px 12px 10px;
+        overflow: hidden;
+      }
+
+      #heatmap-canvas {
+        position: relative;
+        flex: 1;
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+        overflow: hidden;
+      }
+    }
+
+    .hm-btn-group {
+      display: inline-flex;
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .hm-btn {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 9px;
+      border-radius: 4px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.14s ease;
+    }
+    .hm-btn:hover {
+      color: #fff;
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .hm-btn.active {
+      background: rgba(34, 211, 238, 0.18);
+      color: var(--cyan);
+    }
+
+    .hm-toggle-btn {
+      background: rgba(255, 255, 255, 0.04);
+      border: 1px solid var(--border);
+      color: #cbd5e1;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 5px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.14s ease;
+    }
+    .hm-toggle-btn:hover {
+      border-color: var(--border-strong);
+      color: #fff;
+    }
+    .hm-toggle-btn.active-threat {
+      background: rgba(239, 68, 68, 0.18);
+      border-color: rgba(248, 113, 113, 0.6);
+      color: #fca5a5;
+    }
+
+    /* Sector Containers */
+    .sector-box {
+      position: absolute;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 6px;
+      background: rgba(7, 11, 22, 0.65);
+      pointer-events: none;
+      overflow: hidden;
+    }
+
+    .sector-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      color: #94a3b8;
+      background: rgba(15, 23, 42, 0.85);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    /* Heatmap Tiles & 4 High-Contrast Palettes */
+    .heatmap-tile {
+      position: absolute;
+      border-radius: 5px;
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      padding: 7px 9px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 5px;
+      overflow: hidden;
+      cursor: pointer;
+      text-align: left;
+      color: #f8fafc;
+      transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease, opacity 0.2s ease, filter 0.2s ease;
+      user-select: none;
+    }
+    .heatmap-tile:hover,
+    .heatmap-tile:focus-visible {
+      outline: none;
+      z-index: 25;
+      border-color: #ffffff;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75);
+      transform: scale(1.012);
+    }
+
+    .heatmap-tile.verdict-threat {
+      background: linear-gradient(155deg, rgba(127, 29, 29, 0.92) 0%, rgba(69, 10, 10, 0.96) 100%);
+      border-color: rgba(248, 113, 113, 0.48);
+    }
+    .heatmap-tile.verdict-signal {
+      background: linear-gradient(155deg, rgba(6, 78, 59, 0.92) 0%, rgba(8, 51, 68, 0.96) 100%);
+      border-color: rgba(34, 211, 238, 0.45);
+    }
+    .heatmap-tile.verdict-mixed {
+      background: linear-gradient(155deg, rgba(120, 53, 15, 0.9) 0%, rgba(69, 26, 3, 0.96) 100%);
+      border-color: rgba(251, 191, 36, 0.45);
+    }
+    .heatmap-tile.verdict-hype {
+      background: linear-gradient(155deg, rgba(30, 41, 59, 0.92) 0%, rgba(15, 23, 42, 0.96) 100%);
+      border-color: rgba(148, 163, 184, 0.28);
+    }
+
+    .heatmap-tile.is-vaulted,
+    .heatmap-tile.is-skipped {
+      opacity: 0.34;
+      filter: saturate(0.4);
+    }
+
+    .tile-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .tile-ticker-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .tile-ticker {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.03em;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .council-verified-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #22d3ee;
+      box-shadow: 0 0 6px rgba(34, 211, 238, 0.9);
+      flex-shrink: 0;
+    }
+
+    .tile-stamp {
+      font-family: var(--font-mono);
+      font-size: 9px;
+      font-weight: 800;
+      padding: 1px 5px;
+      border-radius: 3px;
+      letter-spacing: 0.05em;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+    .tile-stamp.vaulted {
+      background: rgba(245, 158, 11, 0.25);
+      color: #fcd34d;
+      border: 1px solid rgba(245, 158, 11, 0.6);
+    }
+    .tile-stamp.skipped {
+      background: rgba(148, 163, 184, 0.2);
+      color: #cbd5e1;
+      border: 1px solid rgba(148, 163, 184, 0.45);
+    }
+
+    .tile-headline {
+      font-size: 12.5px;
+      font-weight: 700;
+      line-height: 1.28;
+      color: #f8fafc;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .heatmap-tile.tile-lg .tile-headline {
+      font-size: 15px;
+      -webkit-line-clamp: 3;
+    }
+
+    .tile-takeaway {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: rgba(226, 232, 240, 0.85);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .tile-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 10px;
+      color: rgba(226, 232, 240, 0.72);
+      white-space: nowrap;
+    }
+
+    .heatmap-tile.tile-sm .tile-headline,
+    .heatmap-tile.tile-sm .tile-takeaway,
+    .heatmap-tile.tile-sm .tile-meta {
+      display: none;
+    }
+    .heatmap-tile.tile-md .tile-takeaway,
+    .heatmap-tile.tile-md .tile-meta {
+      display: none;
+    }
+
+    /* 120ms-debounced Viewport-Clamped Hover Popover */
+    #heatmap-popover {
+      position: fixed;
+      z-index: 90;
+      width: 340px;
+      max-width: calc(100vw - 24px);
+      background: rgba(7, 11, 22, 0.97);
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      padding: 12px 14px;
+      box-shadow: 0 20px 48px rgba(0, 0, 0, 0.85);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+      pointer-events: none;
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    #heatmap-popover.visible {
+      display: flex;
+    }
+    .popover-voice {
+      font-size: 11.5px;
+      line-height: 1.4;
+      color: #cbd5e1;
+      border-left: 2px solid var(--cyan);
+      padding-left: 8px;
+    }
+    .popover-voice strong {
+      font-family: var(--font-mono);
+      font-size: 10px;
+      text-transform: uppercase;
+      color: var(--cyan);
+      margin-right: 4px;
+    }
+
+    /* CSS FLIP animation support on native dialog */
+    dialog.deep-dive-dialog {
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+    }
+
+    /* Main Deck Scroller (Mobile < 900px) */
     #reels-scroller {
       position: relative;
       z-index: 10;
@@ -725,19 +1044,50 @@
         <button class="filter-pill" data-mode="china" onclick="ReelsDeck.setMode('china')">🇨🇳 China</button>
         <button class="filter-pill" data-mode="all" onclick="ReelsDeck.setMode('all')">🌐 All</button>
       </nav>
+      <!-- Desktop Signal Heatmap Controls (>= 900px) -->
+      <div class="heatmap-controls" aria-label="Signal Heatmap controls">
+        <div class="hm-btn-group" role="group" aria-label="Time window">
+          <button type="button" class="hm-btn active" data-hm-window="24" onclick="ReelsDeck.setHeatmapWindow(24)">24h</button>
+          <button type="button" class="hm-btn" data-hm-window="72" onclick="ReelsDeck.setHeatmapWindow(72)">72h</button>
+        </div>
+
+        <div class="hm-btn-group" role="group" aria-label="Layout mode">
+          <button type="button" class="hm-btn active" data-hm-group="sector" onclick="ReelsDeck.setHeatmapGroupBy('sector')">Sectors</button>
+          <button type="button" class="hm-btn" data-hm-group="flat" onclick="ReelsDeck.setHeatmapGroupBy('flat')">Flat</button>
+        </div>
+
+        <button type="button" id="hm-threats-btn" class="hm-toggle-btn" onclick="ReelsDeck.toggleThreatsOnly()">
+          <i data-lucide="shield-alert" class="w-3.5 h-3.5"></i>
+          <span>Threats Only</span>
+        </button>
+
+        <button type="button" class="hm-toggle-btn" onclick="ReelsDeck.compactRemaining()" title="Recalculate layout using only uncleared tiles">
+          <i data-lucide="minimize-2" class="w-3.5 h-3.5"></i>
+          <span>Compact Remaining</span>
+        </button>
+      </div>
     </div>
 
     <div class="topbar-right">
       <div class="keyboard-hint">
-        <span class="kbd">J</span>/<span class="kbd">K</span> Scroll · <span class="kbd">S</span> Vault · <span class="kbd">Enter</span> Deep Dive
+        <span class="kbd">Arrows</span> Move · <span class="kbd">N</span> Largest · <span class="kbd">Enter</span> Inspect · <span class="kbd">S</span> Vault · <span class="kbd">X</span> Skip
       </div>
       <div class="deck-progress">
-        <span id="deck-current-idx" class="current">1</span>
+        <span id="deck-current-idx" class="current">0</span>
         <span>/</span>
-        <span id="deck-total-idx">15</span>
+        <span id="deck-total-idx">0</span>
+        <span id="deck-progress-suffix" style="display:none;">cleared</span>
       </div>
     </div>
   </header>
+
+  <!-- Desktop Finviz-Style Signal Heatmap (>= 900px) -->
+  <section id="heatmap-shell" aria-label="AI & Threat Signal Heatmap">
+    <div id="heatmap-canvas" role="grid" aria-label="Signal Heatmap Treemap"></div>
+  </section>
+
+  <!-- Hover Popover (120ms debounced, viewport-clamped) -->
+  <div id="heatmap-popover" role="tooltip" aria-hidden="true"></div>
 
   <!-- Full-Viewport Snap Scroll Deck Container -->
   <main id="reels-scroller" role="region" tabindex="0" aria-label="Reels Intelligence Deck">
@@ -778,7 +1128,8 @@
     </div>
   </div>
 
-  <!-- Deck Controller Script -->
+  <!-- Deck Controller & Treemap Scripts -->
+  <script src="/js/treemap.js"></script>
   <script src="/js/reels.js"></script>
 </body>
 </html>

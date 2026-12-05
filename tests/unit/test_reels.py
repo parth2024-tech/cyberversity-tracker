@@ -18,12 +18,15 @@ from ai_security_monitor.infrastructure.database.unit_of_work import (
 )
 from ai_security_monitor.presentation.api.main import create_app
 from ai_security_monitor.presentation.api.routers.reels import (
+    _classify_heatmap_verdict,
     _compute_time_ago,
     _extract_bullets,
     _format_reel_card,
     _is_offtopic_noise,
     _is_repo_release_entry,
+    _normalize_area_weights,
     _select_balanced_top_cards,
+    _synthesize_ticker,
 )
 
 
@@ -464,3 +467,141 @@ async def test_dismiss_schedules_background_profile_refresh():
             assert resp.json()["persisted"] is True
 
         mock_refresh.assert_awaited_once_with(force=True)
+
+
+def test_heatmap_area_weight_clamping():
+    weights = _normalize_area_weights([0.2, 1.5, 4.0, 9.8])
+    assert min(weights) == 1.0
+    assert max(weights) == 8.0
+    assert max(weights) / min(weights) <= 8.0
+
+    uniform = _normalize_area_weights([3.0, 3.0, 3.0])
+    assert all(w == 4.0 for w in uniform)
+
+
+def test_heatmap_four_state_verdict_cascade():
+    sec_entry = {
+        "category": "vulnerabilities",
+        "threat_velocity": 80,
+        "analysis": {"blast_radius_score": 85.0},
+    }
+    state, source = _classify_heatmap_verdict(sec_entry, None, claim_count=0)
+    assert state == "threat"
+    assert source == "epistemic"
+
+    council_signal = {
+        "consensus_verdict": "APPROVED_HIGH_SIGNAL",
+        "consensus_score": 0.88,
+    }
+    state_c, source_c = _classify_heatmap_verdict(
+        {"category": "ai_models", "threat_velocity": 60},
+        council_signal,
+        claim_count=1,
+    )
+    assert state_c == "signal"
+    assert source_c == "council"
+
+    mixed_entry = {"category": "ai_tech", "threat_velocity": 50, "analysis": {}}
+    state_m, source_m = _classify_heatmap_verdict(mixed_entry, None, claim_count=0)
+    assert state_m == "mixed"
+    assert source_m == "heuristic"
+
+    hype_entry = {"category": "ai_tech", "threat_velocity": 15, "analysis": {}}
+    state_h, source_h = _classify_heatmap_verdict(hype_entry, None, claim_count=0)
+    assert state_h == "hype"
+    assert source_h == "heuristic"
+
+
+def test_heatmap_ticker_synthesis():
+    cve_ticker = _synthesize_ticker(
+        {"title": "Critical RCE CVE-2026-41902 in Inference Server", "url": ""},
+        [],
+    )
+    assert cve_ticker == "CVE-2026-41902"
+    assert len(cve_ticker) <= 22
+
+    repo_ticker = _synthesize_ticker(
+        {
+            "title": "New release of vLLM",
+            "url": "https://github.com/vllm-project/vllm-ultra-runtime-engine",
+        },
+        [],
+    )
+    assert len(repo_ticker) <= 22
+    assert "vllm" in repo_ticker.lower()
+
+    ent_ticker = _synthesize_ticker(
+        {"title": "Anthropic launches sparse autoencoder tooling", "url": ""},
+        ["Anthropic", "SAE"],
+    )
+    assert len(ent_ticker) <= 22
+    assert ent_ticker.startswith("Anthropic")
+
+
+@pytest.mark.asyncio
+async def test_heatmap_endpoint_deterministic_ordering_and_sparse_widening():
+    app = create_app()
+    fake_entries = [
+        {
+            "id": "bbbbbbbb-0000-0000-0000-000000000002",
+            "title": "DeepSeek-R2 Sparse Kernel",
+            "summary": "High throughput inference kernel.",
+            "source_name": "GitHub Trending",
+            "published_at": datetime.now(UTC).isoformat(),
+            "url": "https://github.com/deepseek-ai/DeepSeek-R2",
+            "category": "github_trending",
+            "threat_velocity": 80,
+            "analysis": {"threat_velocity": 80, "blast_radius_score": 60.0},
+            "metadata": {},
+            "tags": ["DeepSeek"],
+        },
+        {
+            "id": "aaaaaaaa-0000-0000-0000-000000000001",
+            "title": "Qwen3 Open Weights Benchmark",
+            "summary": "Open weights reasoning model.",
+            "source_name": "Hugging Face",
+            "published_at": datetime.now(UTC).isoformat(),
+            "url": "https://huggingface.co/Qwen/Qwen3-72B",
+            "category": "ai_models",
+            "threat_velocity": 80,
+            "analysis": {"threat_velocity": 80, "blast_radius_score": 60.0},
+            "metadata": {},
+            "tags": ["Qwen"],
+        },
+        {
+            "id": "cccccccc-0000-0000-0000-000000000003",
+            "title": "CVE-2026-99102 Container Escape",
+            "summary": "Critical GPU runtime escape.",
+            "source_name": "Security Wire",
+            "published_at": datetime.now(UTC).isoformat(),
+            "url": "https://sec.example.com/cve-2026-99102",
+            "category": "vulnerabilities",
+            "threat_velocity": 95,
+            "analysis": {"threat_velocity": 95, "blast_radius_score": 90.0},
+            "metadata": {},
+            "tags": ["CUDA"],
+        },
+    ]
+
+    with patch(
+        "ai_security_monitor.presentation.api.routers.reels.query_serialized_entries",
+        new_callable=AsyncMock,
+        return_value=(fake_entries, len(fake_entries)),
+    ) as mock_query:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            resp = await client.get("/api/reels/heatmap?window_hours=24&limit=28&group_by=sector")
+            assert resp.status_code == 200
+            data = resp.json()
+            assert data["requested_window_hours"] == 24
+            assert data["effective_window_hours"] == 72
+            assert mock_query.await_count == 2
+            items = data["items"]
+            assert len(items) == 3
+            # Highest velocity first, then deterministic tie-breaker by id ASC
+            assert items[0]["id"] == "cccccccc-0000-0000-0000-000000000003"
+            assert items[0]["verdict_state"] == "threat"
+            assert items[0]["area_weight"] == 8.0
+            assert items[1]["id"] == "aaaaaaaa-0000-0000-0000-000000000001"
+            assert items[2]["id"] == "bbbbbbbb-0000-0000-0000-000000000002"
