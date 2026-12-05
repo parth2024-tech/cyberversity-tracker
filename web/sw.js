@@ -124,7 +124,7 @@ self.addEventListener('fetch', (event) => {
           }
         }, 2500);
 
-        fetch(request)
+        fetch(request, { cache: 'no-cache' })
           .then((response) => {
             if (!settled) {
               settled = true;
