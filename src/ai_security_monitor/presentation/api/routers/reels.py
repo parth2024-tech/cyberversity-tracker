@@ -132,17 +132,50 @@ def _is_generic_boilerplate(text: str) -> bool:
     return any(b in lower for b in _GENERIC_BOILERPLATE_SUBSTRINGS)
 
 
+_NOISY_META_LINE_RE = re.compile(
+    r"^\s*(?:Source:|Author:|Twitter/X\s*\|)", re.I
+)
+_LEADING_META_PREFIX_RE = re.compile(
+    r"^(?:(?:Source|Author)\s*:[^\n.|•]{1,80}(?:[.|•]\s*|\s+-\s+)|\s*Twitter/X\s*\|\s*)+",
+    re.I,
+)
+
+
 def _clean_summary_text(raw_summary: str) -> str:
-    """Strip markdown links, HTML tags, and collapse whitespace."""
+    """Strip markdown links, HTML tags, noisy scraper metadata lines, and collapse whitespace."""
     clean = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", raw_summary)
     clean = re.sub(r"<[^>]+>", " ", clean)
-    clean = re.sub(r"\s+", " ", clean).strip()
-    return clean
+    lines = [
+        line.strip()
+        for line in re.split(r"[\r\n]+", clean)
+        if line.strip() and not _NOISY_META_LINE_RE.match(line)
+    ]
+    joined = " ".join(lines)
+    joined = _LEADING_META_PREFIX_RE.sub("", joined)
+    return re.sub(r"\s+", " ", joined).strip()
+
+
+def _is_headline_duplicate(bullet: str, title: str) -> bool:
+    """Return True if a bullet largely duplicates the card headline."""
+    if not title:
+        return False
+    norm_b = re.sub(r"[^a-z0-9\s]", "", bullet.lower()).strip()
+    norm_t = re.sub(r"[^a-z0-9\s]", "", title.lower()).strip()
+    if not norm_b or not norm_t:
+        return False
+    if norm_b == norm_t or norm_b in norm_t or norm_t in norm_b:
+        return True
+    b_tokens = set(norm_b.split())
+    t_tokens = set(norm_t.split())
+    if not b_tokens:
+        return False
+    return (len(b_tokens & t_tokens) / len(b_tokens)) >= 0.75
 
 
 def _extract_bullets(entry: dict[str, Any]) -> list[str]:
     """Extract 2-3 factual, high-signal takeaway bullets without heuristic boilerplate."""
     bullets: list[str] = []
+    title = str(entry.get("title") or "")
     raw_summary = _clean_summary_text(entry.get("summary") or "")
 
     if raw_summary:
@@ -150,8 +183,10 @@ def _extract_bullets(entry: dict[str, Any]) -> list[str]:
             s.strip()
             for s in re.split(r"(?<=[.!?])\s+", raw_summary)
             if 22 <= len(s.strip()) <= 200
+            and not _NOISY_META_LINE_RE.match(s.strip())
             and not re.search(r"read more|click here|cookie|subscribe", s, re.I)
             and not _is_generic_boilerplate(s)
+            and not _is_headline_duplicate(s, title)
         ]
         for s in sentences:
             if s not in bullets and not any(s in b for b in bullets):
@@ -166,7 +201,9 @@ def _extract_bullets(entry: dict[str, Any]) -> list[str]:
             if (
                 isinstance(val, str)
                 and len(val.strip()) > 15
+                and not _NOISY_META_LINE_RE.match(val.strip())
                 and not _is_generic_boilerplate(val)
+                and not _is_headline_duplicate(val.strip(), title)
             ):
                 cleaned = val.strip()
                 if cleaned not in bullets and not any(cleaned in b for b in bullets):
@@ -185,7 +222,7 @@ def _extract_bullets(entry: dict[str, Any]) -> list[str]:
                 bullets.append(stack_line)
 
     if not bullets:
-        if raw_summary and len(raw_summary) > 15:
+        if raw_summary and len(raw_summary) > 15 and not _is_headline_duplicate(raw_summary, title):
             bullets.append(
                 raw_summary[:180].rstrip() + ("..." if len(raw_summary) > 180 else "")
             )
