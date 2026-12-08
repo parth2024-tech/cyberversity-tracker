@@ -203,10 +203,6 @@ const ReelsDeck = (() => {
               <div class="entity-tags-row">
                 ${entitiesHtml}
               </div>
-              <button type="button" class="card-cta-btn" onclick="ReelsDeck.openDeepDive('${escapeHtml(card.id)}')">
-                <i data-lucide="microscope" class="w-3.5 h-3.5"></i>
-                <span>Inspect Dossier</span>
-              </button>
             </footer>
           </article>
 

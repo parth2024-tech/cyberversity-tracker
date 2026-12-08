@@ -3,7 +3,7 @@
  * Provides offline caching, App Shell resiliency, and background fetch support.
  */
 
-const CACHE_NAME = 'aetherguard-pwa-v6';
+const CACHE_NAME = 'aetherguard-pwa-v7';
 const PRECACHE_ASSETS = [
   '/',
   '/index.html',
@@ -122,7 +122,7 @@ self.addEventListener('fetch', (event) => {
           }
         }, 2500);
 
-        fetch(request)
+        fetch(request, { cache: 'no-cache' })
           .then((response) => {
             if (!settled) {
               settled = true;

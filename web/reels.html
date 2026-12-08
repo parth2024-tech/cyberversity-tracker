@@ -683,11 +683,28 @@
       color: #fff;
     }
 
-    /* Keyboard Hints Overlay */
+    /* Keyboard Hints Overlay & Desktop Vertical Scroll Polish */
     .keyboard-hint {
       display: none;
     }
     @media (min-width: 900px) {
+      #reels-scroller {
+        padding-block: 8dvh;
+        scroll-padding-block: 8dvh;
+        -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%);
+        mask-image: linear-gradient(to bottom, transparent 0%, #000 8%, #000 92%, transparent 100%);
+      }
+      .reel-card {
+        height: 78dvh;
+        min-height: 78dvh;
+        scroll-snap-align: center;
+      }
+      .intel-card {
+        max-height: calc(78dvh - 36px);
+      }
+      .card-headline {
+        -webkit-line-clamp: 4;
+      }
       .keyboard-hint {
         display: flex;
         align-items: center;
@@ -779,6 +796,6 @@
   </div>
 
   <!-- Deck Controller Script -->
-  <script src="/js/reels.js"></script>
+  <script src="/js/reels.js?v=7"></script>
 </body>
 </html>

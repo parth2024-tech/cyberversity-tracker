@@ -68,6 +68,31 @@ def test_extract_bullets_from_analysis():
     assert any("Deploy in production" in b for b in bullets)
 
 
+def test_extract_bullets_strips_scraper_metadata_and_headline_duplicates():
+    entry = {
+        "title": "DeepSeek-R2 Open Weights Released With Sparse Attention Kernel",
+        "summary": (
+            "Source: GitHub Releases\n"
+            "Author: deepseek-ai\n"
+            "Twitter/X | @deepseek_ai: DeepSeek-R2 Open Weights Released With Sparse Attention Kernel.\n"
+            "DeepSeek-R2 Open Weights Released With Sparse Attention Kernel.\n"
+            "Delivers 3.2x faster long-context decoding on H100 clusters with Apache 2.0 weights."
+        ),
+        "analysis": {
+            "capability_summary": "Sparse MLA attention cuts KV cache footprint by 68% at 128k context.",
+        },
+    }
+    bullets = _extract_bullets(entry)
+    assert bullets
+    assert not any(b.startswith(("Source:", "Author:", "Twitter/X")) for b in bullets)
+    assert not any(
+        b.lower().rstrip(".") == "deepseek-r2 open weights released with sparse attention kernel"
+        for b in bullets
+    )
+    assert any("3.2x faster" in b for b in bullets)
+    assert any("68% at 128k" in b for b in bullets)
+
+
 def test_format_reel_card():
     entry = {
         "id": "123e4567-e89b-12d3-a456-426614174000",
