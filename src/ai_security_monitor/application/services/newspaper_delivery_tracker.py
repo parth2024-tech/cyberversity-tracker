@@ -10,18 +10,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from ai_security_monitor.config.settings import data_dir_path
 from ai_security_monitor.core.logging import get_logger
 
 logger = get_logger(__name__)
-
-DEFAULT_STATE_FILE = Path("data/newspapers/delivery_state.json")
 
 
 class NewspaperDeliveryTracker:
     """Tracks delivered newspaper editions across Telegram, Email, and other channels to prevent duplicates."""
 
-    def __init__(self, state_file: Path | str = DEFAULT_STATE_FILE):
-        self._state_file = Path(state_file)
+    def __init__(self, state_file: Path | str | None = None):
+        # Resolved lazily: $DATA_DIR may be set after import.
+        self._state_file = Path(state_file) if state_file else data_dir_path(
+            "newspapers", "delivery_state.json"
+        )
         self._state: dict[str, Any] = self._load()
 
     def _load(self) -> dict[str, Any]:

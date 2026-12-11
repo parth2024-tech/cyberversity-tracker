@@ -6,7 +6,6 @@ Compiles live worldwide AI ecosystem intelligence into authentic, publication-gr
 from __future__ import annotations
 
 import asyncio
-import html
 import json
 import re
 import shutil
@@ -19,6 +18,7 @@ from ai_security_monitor.application.services.china_repo_intelligence import (
     ChinaRepoArchetype,
     china_repo_intelligence,
 )
+from ai_security_monitor.config.settings import data_dir_path
 from ai_security_monitor.core.logging import get_logger
 from ai_security_monitor.domain.entities import (
     Category,
@@ -31,7 +31,8 @@ from ai_security_monitor.infrastructure.database.unit_of_work import (
 
 logger = get_logger(__name__)
 
-DEFAULT_OUTPUT_DIR = Path("data/newspapers")
+# Resolved lazily in __init__ (see _output_dir): $DATA_DIR may be set after
+# import, and module import must not touch the filesystem.
 from ai_security_monitor.application.services.newspaper.fetcher import (
     NewspaperLiveFetcher,
 )
@@ -72,7 +73,7 @@ class NewspaperService:
         output_dir: Path | None = None,
     ):
         self._uow_factory = uow_factory or SqlAlchemyUnitOfWork
-        self._output_dir = output_dir or DEFAULT_OUTPUT_DIR
+        self._output_dir = output_dir or data_dir_path("newspapers")
         self._output_dir.mkdir(parents=True, exist_ok=True)
         self._live_fetcher = NewspaperLiveFetcher()
         self._renderer = NewspaperRenderer()
@@ -548,334 +549,13 @@ class NewspaperService:
                 continue
         return editions
 
-    def extract_technical_specs(self, title: str, summary: str = "") -> dict[str, str]:
-        """Extract concrete architecture parameters, context size, and throughput metrics."""
-        text = f"{title} {summary}"
-        size_match = re.search(r"\b(\d+B|\d+x\d+B|\d+\.\d+B|MoE)\b", text, re.I)
-        size = size_match.group(1).upper() if size_match else "MoE / SOTA"
-
-        ctx_match = re.search(r"\b(\d+[kK]|\d+[mM]|\d+\s*context)\b", text)
-        ctx = ctx_match.group(1).upper() if ctx_match else "128K"
-
-        quant_match = re.search(
-            r"\b(GGUF|AWQ|EXL2|FP8|FP4|INT4|INT8|UD-[A-Z0-9_]+)\b", text, re.I
-        )
-        quant = quant_match.group(1).upper() if quant_match else "Native / FP16"
-
-        engine_match = re.search(
-            r"\b(vLLM|SGLang|llama\.cpp|Ollama|MLX|MLX-serve|TensorRT-LLM|CUDA|PyTorch)\b",
-            text,
-            re.I,
-        )
-        engine = engine_match.group(1) if engine_match else "PyTorch / ONNX"
-
-        thru_match = re.search(
-            r"\b(\d+(?:\.\d+)?\s*(?:tok/s|t/s|tokens per second|GB/s))\b", text, re.I
-        )
-        thru = thru_match.group(1) if thru_match else "High Velocity"
-
-        lang_match = re.search(
-            r"\b(Python|Rust|C\+\+|TypeScript|Go|CUDA)\b", text, re.I
-        )
-        lang = lang_match.group(1) if lang_match else "Python"
-
-        return {
-            "size": size,
-            "ctx": ctx,
-            "quant": quant,
-            "engine": engine,
-            "thru": thru,
-            "lang": lang,
-        }
-
     # ─── Editorial Parsing & Classification ──────────────────────────────────
-
-    def _clean_title(self, title: str | None) -> str:
-        """Clean titles by stripping redundant tags, author prefixes, forum labels, and unescaping HTML."""
-        if not title:
-            return "Intelligence Dispatch"
-        t = html.unescape(title).strip()
-        # Strip prefixes and tags
-        t = re.sub(
-            r"^(?:Trending|Release|Tool|Update|RFC|Paper|PSA)\s*:\s*", "", t, flags=re.I
-        )
-        t = re.sub(
-            r"^\[(?:D|R|P|News|Project|Discussion|Research|webapps|remote)\]\s*",
-            "",
-            t,
-            flags=re.I,
-        )
-        t = re.sub(r"^Security Tool\s*/\s*PoC:\s*", "", t, flags=re.I)
-        t = re.sub(r"^Security Tool:\s*", "", t, flags=re.I)
-        t = re.sub(r"^PoC:\s*", "", t, flags=re.I)
-        # Strip LaTeX math artifacts often found in arXiv titles
-        t = re.sub(r"\$(.*?)\$", r"\1", t)
-        t = re.sub(r"\\(?:mathcal|mathbb|mathbf|text|mathrm)\{([^}]+)\}", r"\1", t)
-        t = re.sub(r"\s+", " ", t).strip()
-        return t
-
-    def _clean_and_format_summary(
-        self,
-        raw_text: str | None,
-        entry: Entry | None = None,
-        min_words: int = 20,
-        max_words: int = 150,
-    ) -> str:
-        """Sanitize raw text, eliminate mid-word truncations, strip Reddit boilerplate, and format cleanly."""
-        if not raw_text or len(raw_text.split()) < 6:
-            if entry:
-                return article_extractor.synthesize_technical_analysis(entry)
-            return "Active advancement and technical progress tracked across global AI monitoring arrays."
-
-        # 1. Multi-pass unescape HTML and remove tags
-        text = raw_text
-        for _ in range(2):
-            text = html.unescape(text)
-        text = re.sub(r"<[^<]+?>", " ", text)
-        text = re.sub(r"&#\d+;", " ", text)
-
-        # 2. Strip Reddit and RSS scrape junk
-        text = re.sub(
-            r"(?i)\b(?:submitted by|posted by)\b.*?(?:\[comments\]|\[link\]|$)",
-            " ",
-            text,
-        )
-        text = re.sub(r"(?i)\[(?:link|comments)\]", " ", text)
-        text = re.sub(r"(?i)/u/\S+", " ", text)
-        text = re.sub(r"https?://\S+", " ", text)
-        text = re.sub(r"\(http[^\)]+\)", " ", text)
-        text = re.sub(
-            r"\b(?:here|at|see|check|demo|demo here)\s*:\s*(?=[A-Z])",
-            " ",
-            text,
-            flags=re.I,
-        )
-
-        # 3. Clean WeChat / sovereign news header clutter
-        text = re.sub(
-            r"^[A-Za-z\s]+ \d{4}-\d{2}-\d{2} \d{2}:\d{2} [A-Za-z\s]+", "", text
-        )
-        text = re.sub(
-            r"^Original Leading the Digital Supply Chain.*?\bBeijing\b",
-            "",
-            text,
-            flags=re.I,
-        )
-
-        # 4. Clean conversational forum slang and first-person informalities
-        text = re.sub(
-            r"(?i)\b(?:lol|lmao|rofl|imho|tbh|fyi|btw|y'all|hey guys)\b", "", text
-        )
-        text = re.sub(
-            r"(?i)\b(?:i know lol|part 1 was|part 2 was|part 3 was|part 4 of the same box)\b",
-            "",
-            text,
-        )
-        text = re.sub(r"(?i)\b(?:upvote|downvote|karma|tldr|tl;dr)\b", "", text)
-
-        # Normalize whitespace
-        text = re.sub(r"\s+", " ", text).strip()
-
-        words = text.split()
-        # Fall back to deep technical synthesis if summary is too brief or contains repetitive canned boilerplate
-        if (
-            len(words) < min_words or article_extractor._is_generic_canned(text)
-        ) and entry:
-            return article_extractor.synthesize_technical_analysis(entry)
-        if len(words) < 8:
-            if entry:
-                return article_extractor.synthesize_technical_analysis(entry)
-            return text + ("." if not text.endswith((".", "!", "?")) else "")
-
-        # Truncate at sentence boundary within max_words
-        if len(words) > max_words:
-            truncated_words = words[:max_words]
-            candidate_text = " ".join(truncated_words)
-            match = re.search(r"^(.*[\.\!\?])(?:\s+[^\.\!\?]*)$", candidate_text)
-            if match and len(match.group(1).split()) >= 15:
-                text = match.group(1).strip()
-            else:
-                text = " ".join(truncated_words).rstrip(" ,;:-—") + "."
-        else:
-            if not text.endswith((".", "!", "?", '"', "'")):
-                match = re.search(r"^(.*[\.\!\?])(?:\s+[^\.\!\?]*)$", text)
-                if match and len(match.group(1).split()) >= 12:
-                    text = match.group(1).strip()
-                else:
-                    text = re.sub(r"\s+[\w\-]{1,5}$", "", text).rstrip(" ,;:-—") + "."
-
-        return text
 
     def _generate_executive_directive(
         self, entry: Entry | None, vector: str | None = None
     ) -> str:
-        """Synthesize tailored, context-specific executive directives for AI ecosystem categories."""
-        if not entry:
-            return "Review the latest AI developments and evaluate strategic alignment with organizational automation priorities."
-
-        t = entry.title or ""
-        t_clean = self._clean_title(t)
-        match = re.search(
-            r"\b(DeepSeek|Qwen|Llama|Mistral|OpenAI|Anthropic|Claude|Gemini|Gemma|"
-            r"vLLM|Ollama|SGLang|MLX|Nvidia|TSMC|Apple|Meta|Google|Microsoft|"
-            r"Blackwell|Groq|Cerebras|Krutrim|Falcon|Grok|xAI|Phi|Kimi|Moonshot|"
-            r"InternLM|Cohere|AMD|AWS|Bedrock|Vertex|LangGraph|CrewAI|AutoGen|Unsloth|"
-            r"TensorRT|FlashAttention|Axolotl|Qdrant|Weaviate|ChromaDB|Pinecone)\b",
-            t,
-            re.I,
-        )
-        subj = match.group(1) if match else t_clean[:28]
-
-        vector_map = {
-            "Model Sourcing & Licensing": f"Audit open-weights licensing vs proprietary APIs; evaluate {subj} parameter efficiency and commercial distribution terms.",
-            "Compute & Infrastructure CapEx": f"Review GPU cluster allocation and power envelopes; benchmark {subj} hardware efficiency to optimize cost per token.",
-            "Agentic Autonomy & Governance": f"Implement deterministic sandboxes for {subj} autonomous tool execution, strict rate limiting, and human-in-the-loop validation.",
-            "Inference Latency & Quantization": f"Benchmark KV-cache compression (FP8/INT4/GGUF) and modern inference engines for {subj} against TTFT SLAs.",
-            "Open-Source Supply Chain": f"Inspect upstream repository dependencies; audit tokenizer code, weights provenance, and pinned runtime releases for {subj}.",
-            "Data Residency & Sovereignty": f"Verify compliance with sovereign AI frameworks and regional data residency requirements for {subj} deployments.",
-        }
-        if vector and vector in vector_map:
-            return vector_map[vector]
-
-        cat = (
-            entry.category.value
-            if hasattr(entry.category, "value")
-            else str(entry.category)
-        )
-        title_l = t.lower()
-
-        # AI Hardware & Compute
-        if any(
-            k in title_l
-            for k in (
-                "nvidia",
-                "gpu",
-                "tpu",
-                "blackwell",
-                "h100",
-                "b200",
-                "amd",
-                "rocm",
-                "cerebras",
-                "groq",
-                "silicon",
-                "semiconductor",
-                "tsmc",
-                "asml",
-                "datacenter",
-                "hbm",
-            )
-        ):
-            return f"Review infrastructure compute quotas with cloud providers; assess {subj} hardware efficiency benchmarks to reduce inference cost per token."
-        # Autonomous Agents & Robotics
-        elif any(
-            k in title_l
-            for k in (
-                "agent",
-                "swarm",
-                "robot",
-                "robotics",
-                "embodied",
-                "computer-use",
-                "browser-use",
-                "action model",
-                "autogen",
-                "crewai",
-                "langgraph",
-                "tool use",
-                "mcp",
-            )
-        ):
-            return f"Pilot {subj} agentic capabilities in sandboxed environments; enforce strict tool-execution schemas, rate limits, and human-in-the-loop validation."
-        # Foundation Models
-        elif cat == "ai_models" or any(
-            k in title_l
-            for k in (
-                "model",
-                "deepseek",
-                "qwen",
-                "llama",
-                "claude",
-                "gpt",
-                "gemini",
-                "mistral",
-                "grok",
-                "weights",
-                "gguf",
-            )
-        ):
-            return f"Benchmark {subj} model against current production baselines; evaluate token economics, quantization tradeoffs, and commercial license terms."
-        # Trending GitHub repos
-        elif cat == "github_trending" or "github" in (entry.url or ""):
-            return f"Assess {subj} repository architecture and licensing (Apache/MIT); test deployment in an isolated staging environment before production integration."
-        # AI Research & ArXiv
-        elif cat == "ai_research" or "arxiv" in (entry.url or "") or "paper" in title_l:
-            return f"Review research findings for {subj}; schedule ML engineering briefing to evaluate test-time compute scaling and algorithmic applicability."
-        # Developer Tools & Inference Frameworks
-        elif cat == "cyber_tools" or any(
-            k in title_l
-            for k in (
-                "framework",
-                "runtime",
-                "sdk",
-                "library",
-                "tool",
-                "engine",
-                "inference",
-                "rag",
-                "vector",
-                "vllm",
-                "ollama",
-                "sglang",
-            )
-        ):
-            return f"Deploy {subj} runtime in a proof-of-concept environment; evaluate throughput gains, KV-cache memory efficiency, and API compatibility."
-        # Sovereign AI
-        elif any(
-            k in title_l
-            for k in (
-                "sovereign",
-                "national",
-                "falcon",
-                "kyutai",
-                "tsmc",
-                "france",
-                "india",
-                "japan",
-                "germany",
-                "china",
-            )
-        ):
-            return f"Monitor regional sovereign AI regulatory frameworks and data residency requirements for {subj} deployment."
-        # General AI Tech
-        else:
-            return f"Evaluate {subj} intelligence dispatch; assess technological impact and relevance to your organizational AI adoption roadmap."
-
-    def _get_country_flag(self, country_code: str | None) -> str:
-        """Get national flag emoji for ISO country code."""
-        if not country_code:
-            return "🌐"
-        return COUNTRY_FLAGS.get(country_code.upper(), "🌐")
-
-    def _get_curated_fallback_entries(self, category_type: str) -> list[Entry]:
-        """Return empty list — backfill is handled dynamically from live pool entries."""
-        return []
-
-    def _get_source_name(self, entry: Entry | None) -> str:
-        if not entry:
-            return "Global Radar"
-        if entry.metadata and "source_name" in entry.metadata:
-            return str(entry.metadata["source_name"])
-        if entry.url:
-            try:
-                from urllib.parse import urlparse
-
-                host = urlparse(entry.url).netloc.replace("www.", "")
-                if host:
-                    return host
-            except Exception:
-                pass
-        return "Global Radar"
+        """Delegate to NewspaperRenderer (single source of editorial helpers)."""
+        return self._renderer._generate_executive_directive(entry, vector=vector)
 
     async def _categorize_entries(self, raw_entries: list[Entry]) -> dict[str, Any]:
         """Classify entries into 10 distinct AI ecosystem editorial sections with translation & deep extraction."""
@@ -1438,17 +1118,17 @@ class NewspaperService:
             except Exception:
                 pass
 
-        # Clean all titles and format summaries
+        # Clean all titles and format summaries (helpers live in NewspaperRenderer)
         for item in all_dossier_entries:
             if item:
-                item.title = self._clean_title(item.title)
-                item.summary = self._clean_and_format_summary(
+                item.title = self._renderer._clean_title(item.title)
+                item.summary = self._renderer._clean_and_format_summary(
                     item.summary, entry=item, min_words=25, max_words=160
                 )
 
         for item in overflow:
-            item.title = self._clean_title(item.title)
-            item.summary = self._clean_and_format_summary(
+            item.title = self._renderer._clean_title(item.title)
+            item.summary = self._renderer._clean_and_format_summary(
                 item.summary, entry=item, min_words=20, max_words=120
             )
 

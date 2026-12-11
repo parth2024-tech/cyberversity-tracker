@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import os
 import re
+import threading
 from typing import Any
 
 from ai_security_monitor.core.logging import get_logger
@@ -34,54 +36,72 @@ class EmbeddingService:
         self.use_fallback_only = use_fallback_only
         self._model: Any = None
         self._initialized = False
+        self._init_lock = threading.Lock()
 
     @property
     def is_fallback(self) -> bool:
-        """True if operating in deterministic fallback mode (FastEmbed ONNX model unavailable)."""
+        """True if operating in deterministic fallback mode (FastEmbed ONNX unavailable).
+
+        Never triggers a load: before first use it reports whether loading is
+        even permitted (fallback-only flag / low-memory env), not whether the
+        model happens to be resident yet.
+        """
         if self.use_fallback_only:
             return True
-        return self._get_model() is None
+        if self._initialized:
+            return self._model is None
+        return (
+            os.environ.get("USE_LIGHTWEIGHT_EMBEDDINGS", "").lower()
+            in ("true", "1", "yes")
+        )
 
     def _get_model(self) -> Any:
         if self.use_fallback_only:
             return None
-        if not self._initialized:
-            self._initialized = True
-            import os
-
-            from ai_security_monitor.config.settings import settings
-            from ai_security_monitor.infrastructure.fetchers.autoscaled_pool import (
-                get_system_resource_metrics,
-            )
-
-            # Auto-detect constrained host or explicit low-memory flag to preserve 512MB RAM budget
-            metrics = get_system_resource_metrics()
-            is_low_mem = (
-                getattr(settings.fetch, "low_memory_mode", False)
-                or os.environ.get("USE_LIGHTWEIGHT_EMBEDDINGS", "").lower()
-                in ("true", "1", "yes")
-                or metrics.get("available_mb", 4096.0) < 600.0
-            )
-
-            if is_low_mem:
-                logger.info(
-                    "Low memory budget detected (<600MB available or low_memory_mode). "
-                    "Operating with zero-daemon deterministic pseudo-vector fallback."
-                )
-                self._model = None
-                return None
-
+        if self._initialized:
+            return self._model
+        with self._init_lock:
+            if self._initialized:
+                return self._model
             try:
-                from fastembed import TextEmbedding
-
-                self._model = TextEmbedding(model_name=self.model_name)
-                logger.info(f"Loaded local FastEmbed model: {self.model_name}")
-            except Exception as e:
-                logger.warning(
-                    f"FastEmbed model '{self.model_name}' could not be loaded: {e}. "
-                    "Operating with deterministic pseudo-vector fallback."
+                from ai_security_monitor.config.settings import settings
+                from ai_security_monitor.infrastructure.fetchers.autoscaled_pool import (
+                    get_system_resource_metrics,
                 )
-                self._model = None
+
+                # Auto-detect constrained host or explicit low-memory flag to preserve 512MB RAM budget
+                metrics = get_system_resource_metrics()
+                is_low_mem = (
+                    getattr(settings.fetch, "low_memory_mode", False)
+                    or os.environ.get("USE_LIGHTWEIGHT_EMBEDDINGS", "").lower()
+                    in ("true", "1", "yes")
+                    or metrics.get("available_mb", 4096.0) < 600.0
+                )
+
+                if is_low_mem:
+                    logger.info(
+                        "Low memory budget detected (<600MB available or low_memory_mode). "
+                        "Operating with zero-daemon deterministic pseudo-vector fallback."
+                    )
+                    self._model = None
+                else:
+                    try:
+                        from fastembed import TextEmbedding
+
+                        self._model = TextEmbedding(model_name=self.model_name)
+                        logger.info(f"Loaded local FastEmbed model: {self.model_name}")
+                    except Exception as e:
+                        logger.warning(
+                            f"FastEmbed model '{self.model_name}' could not be loaded: {e}. "
+                            "Operating with deterministic pseudo-vector fallback."
+                        )
+                        self._model = None
+            finally:
+                # Publish initialization only after _model is fully resolved,
+                # right before releasing the lock: concurrent callers block
+                # on _init_lock instead of observing a half-initialized
+                # service (flag set, model still loading => spurious None).
+                self._initialized = True
         return self._model
 
     def _pseudo_vector(self, text: str) -> list[float]:

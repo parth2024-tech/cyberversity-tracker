@@ -18,6 +18,12 @@ def _get_default_db_url() -> str:
     return "sqlite+aiosqlite:///data/monitor.db"
 
 
+def data_dir_path(*parts: str) -> Path:
+    """Resolve under $DATA_DIR (Render persistent disk) or ./data locally."""
+    base = os.environ.get("DATA_DIR") or "data"
+    return Path(base, *parts)
+
+
 class DatabaseSettings(BaseSettings):
     """Database configuration."""
 
@@ -58,6 +64,10 @@ class DatabaseSettings(BaseSettings):
     backup_retention_copies: int = Field(
         default=60,
         description="Number of rolling backups to retain (60 copies @ 12h = 30 days of disaster recovery)",
+    )
+    backup_max_total_mb: int = Field(
+        default=300,
+        description="Byte budget (MB) for the whole backups directory; oldest *backup*.db* files are pruned until under budget (newest always kept). Guards the 1GB Render disk against 120MB-per-copy growth.",
     )
     echo: bool = Field(default=False, description="Log SQL queries")
     pool_size: int = Field(default=5, description="Connection pool size")
@@ -176,7 +186,7 @@ class AnalyzerSettings(BaseSettings):
     ollama_model: str = Field(default="llama3.1:8b", description="Ollama model name")
     groq_api_key: str | None = Field(default=None, description="Groq API key")
     groq_model: str = Field(
-        default="llama-3.1-70b-versatile", description="Groq model name"
+        default="llama-3.3-70b-versatile", description="Groq model name"
     )
     max_tokens: int = Field(default=400, description="Max tokens for LLM response")
     temperature: float = Field(default=0.1, description="LLM temperature")
@@ -237,11 +247,11 @@ class AnalyzerSettings(BaseSettings):
         description="Circuit breaker cooldown (seconds) on local SLM connection failure (5 minutes)",
     )
     cloud_frontier_model: str = Field(
-        default="claude-3-5-sonnet-20241022",
+        default="claude-sonnet-4-6",
         description="Tier 2 Cloud Frontier model for high-priority items & deep dossiers",
     )
     cloud_fast_model: str = Field(
-        default="llama-3.1-70b-versatile",
+        default="llama-3.3-70b-versatile",
         description="Fast cloud fallback model (Groq / Gemini / Haiku) when local SLM circuit breaker is open",
     )
     enable_prompt_caching: bool = Field(
@@ -302,7 +312,8 @@ class BackupSettings(BaseSettings):
 
     enabled: bool = Field(default=True, description="Enable automated backups")
     backup_dir: Path = Field(
-        default=Path("data/backups"), description="Local directory for encrypted backups"
+        default_factory=lambda: data_dir_path("backups"),
+        description="Local directory for encrypted backups ($DATA_DIR/backups)",
     )
     age_public_key: str | None = Field(
         default=None,
@@ -338,7 +349,8 @@ class ExportSettings(BaseSettings):
         default="UTC", description="Default user timezone for digest exports"
     )
     output_dir: Path = Field(
-        default=Path("data/digests/weekly"), description="Local export directory"
+        default_factory=lambda: data_dir_path("digests", "weekly"),
+        description="Local export directory ($DATA_DIR/digests/weekly)",
     )
     r2_bucket: str | None = Field(
         default=None, description="Cloudflare R2 / S3 bucket name"

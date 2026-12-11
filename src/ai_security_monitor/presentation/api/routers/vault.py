@@ -90,7 +90,7 @@ async def pin_to_vault(
 
     reason = payload.reason if payload else None
 
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         try:
             # Explicitly mark important=True
             entry = await uow.entries.get(uid)
@@ -136,7 +136,7 @@ async def unpin_from_vault(entry_id: str):
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid entry UUID")
 
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         try:
             entry = await uow.entries.get(uid)
             if not entry:

@@ -94,7 +94,12 @@ class MonitorService:
     """Core application service managing the intelligence lifecycle."""
 
     def __init__(self, uow_factory: Callable[[], SqlAlchemyUnitOfWork] | None = None):
-        self._uow_factory = uow_factory or (lambda: SqlAlchemyUnitOfWork())
+        # Write transactions by default (BEGIN IMMEDIATE): ingestion,
+        # telemetry update, purge/restore/delete all read-then-write and
+        # must serialize under busy_timeout against concurrent triage.
+        # Pure-read call sites still go through this factory (correctness
+        # of injection matters more than the BEGIN mode for reads).
+        self._uow_factory = uow_factory or (lambda: SqlAlchemyUnitOfWork(write=True))
         self._broadcast_callback: Callable[[dict], None] | None = None
         self._ingest_queue: asyncio.Queue[tuple[Entry, Source]] = asyncio.Queue()
 

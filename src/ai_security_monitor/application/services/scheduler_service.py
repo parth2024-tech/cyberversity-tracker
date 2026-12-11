@@ -348,18 +348,19 @@ class SchedulerService:
                             f"({size_kb:.1f} KB). Notice: configure BACKUP_AGE_PUBLIC_KEY for zero-knowledge encryption."
                         )
 
-                        # Retain rolling unencrypted backups
-                        retention_limit = getattr(settings.database, "backup_retention_copies", 60)
-                        existing_backups = sorted(
-                            backup_dir.glob("monitor_backup_*.db"),
-                            key=lambda p: p.stat().st_mtime,
-                            reverse=True,
+                        # Retain rolling unencrypted backups via the shared
+                        # pruner (count cap + byte budget); the encrypted
+                        # path prunes inside create_backup().
+                        from ai_security_monitor.application.services.backup_service import (
+                            BackupService,
                         )
-                        for old_backup in existing_backups[retention_limit:]:
-                            try:
-                                old_backup.unlink()
-                            except Exception:
-                                pass
+
+                        pruned = BackupService(backup_dir=backup_dir).prune_backups()
+                        if pruned:
+                            logger.info(
+                                "Pruned %d over-retention unencrypted backups",
+                                len(pruned),
+                            )
             except asyncio.CancelledError:
                 break
             except Exception as backup_err:

@@ -108,6 +108,7 @@ class DatabaseManager:
         self._echo = echo if echo is not None else settings.database.echo
         self._engine: AsyncEngine | None = None
         self._session_factory: async_sessionmaker[AsyncSession] | None = None
+        self._write_session_factory: async_sessionmaker[AsyncSession] | None = None
 
     @property
     def url(self) -> str:
@@ -119,6 +120,7 @@ class DatabaseManager:
         """Reset lazy engine and session factory to force re-evaluation of URL."""
         self._engine = None
         self._session_factory = None
+        self._write_session_factory = None
 
     @property
     def engine(self) -> AsyncEngine:
@@ -136,6 +138,25 @@ class DatabaseManager:
                 autoflush=False,
             )
         return self._session_factory
+
+    @property
+    def write_session_factory(self) -> async_sessionmaker[AsyncSession]:
+        """Sessions whose transactions BEGIN IMMEDIATE (SQLite RESERVED lock
+        taken at transaction start). Use for read-modify-write callers so
+        concurrent writers serialize in busy_timeout instead of failing
+        with 'database is locked' at their first write."""
+        if self._write_session_factory is None:
+            self._write_session_factory = async_sessionmaker(
+                self.engine.execution_options(isolation_level="SERIALIZABLE"),
+                class_=AsyncSession,
+                expire_on_commit=False,
+                autoflush=False,
+            )
+        return self._write_session_factory
+
+    def new_write_session(self) -> AsyncSession:
+        """Create a session that BEGINs IMMEDIATE on first use (SQLite)."""
+        return self.write_session_factory()
 
     def _create_engine(self) -> AsyncEngine:
         """Create async engine with appropriate configuration."""
@@ -174,7 +195,8 @@ class DatabaseManager:
 
             @event.listens_for(engine.sync_engine, "connect")
             def set_sqlite_pragma(dbapi_connection, connection_record):
-                # Disable pysqlite automatic transactions so SQLAlchemy explicitly controls BEGIN IMMEDIATE
+                # Disable pysqlite automatic transactions so SQLAlchemy's
+                # "begin" listener (below) issues BEGIN / BEGIN IMMEDIATE.
                 dbapi_connection.isolation_level = None
                 cursor = dbapi_connection.cursor()
                 cursor.execute("PRAGMA foreign_keys=ON")
@@ -208,15 +230,32 @@ class DatabaseManager:
                 load_sqlite_vec_extension(dbapi_connection)
 
             @event.listens_for(engine.sync_engine, "begin")
-            def do_begin(conn):
-                # Acquire SQLite RESERVED lock immediately, eliminating lock upgrade races across async workers
-                conn.exec_driver_sql("BEGIN IMMEDIATE")
+            def do_begin(conn: Any) -> None:
+                # Read/write lock separation: default sessions begin DEFERRED
+                # so WAL readers run concurrently without taking (or waiting
+                # on) the RESERVED write lock. Sessions created with
+                # isolation_level="SERIALIZABLE" (see
+                # _write_session_factory) begin IMMEDIATE, serializing
+                # read-modify-write transactions at BEGIN instead of letting
+                # them deadlock at first write. busy_timeout (30s) covers the
+                # wait either way.
+                if conn.get_execution_options().get("isolation_level") == "SERIALIZABLE":
+                    conn.exec_driver_sql("BEGIN IMMEDIATE")
+                else:
+                    conn.exec_driver_sql("BEGIN")
 
         return engine
 
     @asynccontextmanager
     async def session(self) -> AsyncGenerator[AsyncSession, None]:
-        """Get a database session with automatic transaction management."""
+        """Get a database session with automatic transaction management.
+
+        Default (deferred) BEGIN: WAL readers run concurrently. On success
+        the transaction commits; on any error it rolls back and re-raises.
+        Never retry commit() after rollback(): rollback clears SQLAlchemy's
+        pending state, so a second commit would silently succeed with zero
+        writes (silent data loss).
+        """
         async with self.session_factory() as session:
             try:
                 yield session
@@ -226,27 +265,32 @@ class DatabaseManager:
                 raise
 
     @asynccontextmanager
+    async def _write_session_cm(
+        self, session: AsyncSession
+    ) -> AsyncGenerator[AsyncSession, None]:
+        try:
+            yield session
+            await session.commit()
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+    @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[AsyncSession, None]:
-        """Explicit transaction context manager."""
+        """Explicit (deferred) transaction context manager."""
         async with self.session() as session:
             async with session.begin():
                 yield session
 
     @asynccontextmanager
     async def write_transaction(self) -> AsyncGenerator[AsyncSession, None]:
-        """
-        Explicit immediate write transaction preventing SQLITE_BUSY lock contention.
-        Acquires SQLite RESERVED write lock immediately at transaction start, eliminating upgrade races.
-        """
-        async with self.session_factory() as session:
-            try:
-                if self.url.startswith("sqlite"):
-                    await session.execute(text("BEGIN IMMEDIATE"))
-                yield session
-                await session.commit()
-            except Exception:
-                await session.rollback()
-                raise
+        """Write transaction: BEGIN IMMEDIATE takes the RESERVED lock at
+        transaction start, so read-modify-write callers serialize here
+        (busy_timeout) instead of deadlocking at their first write."""
+        async with self._write_session_cm(self.new_write_session()) as session:
+            yield session
 
     async def close(self) -> None:
         """Close the engine and all connections."""
@@ -254,6 +298,7 @@ class DatabaseManager:
             await self._engine.dispose()
             self._engine = None
             self._session_factory = None
+            self._write_session_factory = None
 
     async def health_check(self) -> bool:
         """Check database connectivity."""

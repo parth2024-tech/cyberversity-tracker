@@ -84,7 +84,7 @@ async def get_sources_health():
 @sources_router.post("/{source_id}/toggle")
 async def toggle_source(source_id: str, req: SourceToggleRequest):
     """Enable or disable a specific intelligence source."""
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         try:
             s_uuid = UUID(source_id)
         except ValueError:
@@ -155,7 +155,7 @@ async def create_source(
             detail=f"Invalid source type '{req.type}'. Allowed: {[t.value for t in SourceType]}",
         )
 
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         existing = await uow.sources.get_by_name(req.name)
         if existing:
             raise HTTPException(
@@ -200,7 +200,7 @@ async def delete_source(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid source UUID")
 
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         deleted = await uow.sources.delete(s_uuid)
         if not deleted:
             raise HTTPException(status_code=404, detail="Source not found")

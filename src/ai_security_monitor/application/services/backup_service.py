@@ -456,19 +456,20 @@ class BackupService:
                 dt = datetime.fromtimestamp(p.stat().st_mtime, tz=UTC)
                 backups.append((dt, p))
 
-        if not backups:
-            return []
+        # NOTE: no early return when `backups` is empty — the byte-budget
+        # disk guard below must still run (e.g. directories holding only
+        # unencrypted monitor_backup_*.db files from the scheduler fallback).
 
         # Sort newest first
         backups.sort(key=lambda x: x[0], reverse=True)
-        most_recent_backup = backups[0][1]
+        most_recent_backup = backups[0][1] if backups else None
 
         now = datetime.now(UTC)
         cutoff_daily = now - timedelta(days=settings.backup.retention_daily)
         cutoff_weekly = now - timedelta(weeks=settings.backup.retention_weekly)
         cutoff_monthly = now - timedelta(days=settings.backup.retention_monthly * 30)
 
-        retained: set[Path] = {most_recent_backup}
+        retained: set[Path] = {most_recent_backup} if most_recent_backup else set()
         seen_days: set[str] = set()
         seen_weeks: set[str] = set()
         seen_months: set[str] = set()
@@ -504,6 +505,67 @@ class BackupService:
                     logger.info("Pruned expired backup file", path=str(path))
                 except OSError as exc:
                     logger.warning("Failed to delete expired backup", path=str(path), error=str(exc))
+
+        # Hard disk guards: the scheduler's unencrypted fallback files
+        # (monitor_backup_*.db, never pruned by the GFS rules above) have
+        # grown to 1.4GB locally — larger than the 1GB Render disk.
+        # (1) count cap: backup_retention_copies newest files of ANY backup
+        #     naming, always keeping the single most recent.
+        # (2) byte budget: prune oldest *backup*.db* files until the total
+        #     is under backup_max_total_mb (default 300MB), always keeping
+        #     at least the single newest file.
+        keep = max(1, int(settings.database.backup_retention_copies))
+        all_backups = sorted(
+            [
+                p
+                for p in target_dir.glob("*backup*.db*")
+                if p.is_file() and p.name != ".backup.lock"
+            ],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        newest_kept = all_backups[0] if all_backups else None
+        for old in all_backups[keep:]:
+            if old == newest_kept:
+                continue
+            try:
+                old.unlink()
+                pruned.append(old)
+                logger.info("Pruned over-retention backup (count cap)", path=str(old))
+            except OSError as exc:
+                logger.warning("Failed to delete over-retention backup", path=str(old), error=str(exc))
+
+        budget_bytes = max(
+            0, int(getattr(settings.database, "backup_max_total_mb", 300)) * 1024 * 1024
+        )
+        if budget_bytes > 0:
+            remaining = sorted(
+                [
+                    p
+                    for p in target_dir.glob("*backup*.db*")
+                    if p.is_file() and p.name != ".backup.lock"
+                ],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            total_bytes = sum(p.stat().st_size for p in remaining)
+            # Oldest first; never delete the newest file (remaining[0]).
+            for old in reversed(remaining[1:]):
+                if total_bytes <= budget_bytes:
+                    break
+                try:
+                    size = old.stat().st_size
+                    old.unlink()
+                    total_bytes -= size
+                    pruned.append(old)
+                    logger.info(
+                        "Pruned backup over byte budget (disk guard)",
+                        path=str(old),
+                        size_bytes=size,
+                        remaining_bytes=total_bytes,
+                    )
+                except OSError as exc:
+                    logger.warning("Failed to delete over-budget backup", path=str(old), error=str(exc))
 
         return pruned
 

@@ -25,6 +25,7 @@ from ai_security_monitor.infrastructure.database.repositories import (
 from ai_security_monitor.infrastructure.database.unit_of_work import (
     UnitOfWork,
     get_unit_of_work,
+    get_write_unit_of_work,
     unit_of_work,
 )
 
@@ -46,4 +47,5 @@ __all__ = [
     "UnitOfWork",
     "unit_of_work",
     "get_unit_of_work",
+    "get_write_unit_of_work",
 ]

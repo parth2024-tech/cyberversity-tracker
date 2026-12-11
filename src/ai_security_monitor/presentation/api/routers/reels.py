@@ -569,7 +569,7 @@ async def dismiss_reel_card(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid entry UUID")
 
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         deleted = await uow.entries.delete(uid, hard_delete=False)
         if not deleted:
             raise HTTPException(status_code=404, detail="Entry not found")

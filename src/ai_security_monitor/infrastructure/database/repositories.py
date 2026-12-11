@@ -5,6 +5,7 @@ Implements the domain repository interfaces.
 
 from __future__ import annotations
 
+import asyncio
 import builtins
 import json
 import logging
@@ -407,6 +408,17 @@ class SQLAlchemyEntryRepository(EntryRepository):
         ranked_fts: list[UUID] = []
         ranked_sem: list[UUID] = []
 
+        # Embed the query BEFORE any DB access: ONNX load/inference is
+        # synchronous CPU work (up to ~33s cold download) and must not run
+        # inside a transaction or on the event loop.
+        from ai_security_monitor.infrastructure.analyzers.embedding_service import (
+            embedding_service,
+        )
+
+        query_vec: list[float] | None = await asyncio.to_thread(
+            embedding_service.embed_text, clean_query
+        )
+
         # ------------------------------------------------------------------
         # Leg 1: SQLite FTS5 BM25 Lexical Search
         # ------------------------------------------------------------------
@@ -425,14 +437,8 @@ class SQLAlchemyEntryRepository(EntryRepository):
         # ------------------------------------------------------------------
         # Leg 2: Semantic Vector Search (sqlite-vec entries_vec KNN + Cosine fallback)
         # ------------------------------------------------------------------
-        query_vec: list[float] | None = None
         try:
-            from ai_security_monitor.infrastructure.analyzers.embedding_service import (
-                embedding_service,
-            )
-
-            query_vec = embedding_service.embed_text(clean_query)
-            vec_json = json.dumps(query_vec)
+            vec_json = json.dumps(query_vec or [])
             knn_sql = text(
                 "SELECT entry_id, distance FROM entries_vec "
                 "WHERE embedding MATCH :vec "
@@ -462,13 +468,6 @@ class SQLAlchemyEntryRepository(EntryRepository):
         # In-memory cosine similarity fallback across recent entries if semantic leg has few results
         if len(ranked_sem) < max(limit, 10):
             try:
-                from ai_security_monitor.infrastructure.analyzers.embedding_service import (
-                    embedding_service,
-                )
-
-                if query_vec is None:
-                    query_vec = embedding_service.embed_text(clean_query)
-
                 recent_models_stmt = select(EntryModel).where(EntryModel.is_purged.is_(False))
                 if cutoff and cutoff_naive:
                     recent_models_stmt = recent_models_stmt.where(
@@ -481,15 +480,32 @@ class SQLAlchemyEntryRepository(EntryRepository):
 
                 recent_res = await self._session.execute(recent_models_stmt)
                 recent_entries = [self._model_to_entity(m) for m in recent_res.scalars().all()]
+                fb_candidates = [
+                    re_e
+                    for re_e in recent_entries
+                    if _passes_filters(re_e) and re_e.id not in ranked_sem
+                ]
+                for re_e in fb_candidates:
+                    candidate_map[re_e.id] = re_e
+                fb_texts = [
+                    f"{re_e.title or ''} {re_e.summary or ''}".strip()
+                    for re_e in fb_candidates
+                ]
+                # NOTE: no session.rollback() here — this is a deferred read
+                # session (no RESERVED lock held across the embed), and a
+                # rollback inside a read repo method could wipe uncommitted
+                # writes made earlier in the same session and would break
+                # snapshot consistency of the surrounding transaction.
+                fb_vecs = await asyncio.to_thread(
+                    embedding_service.embed_batch, fb_texts
+                )
                 scored_fallbacks: list[tuple[float, Entry]] = []
-                for re_e in recent_entries:
-                    if _passes_filters(re_e) and re_e.id not in ranked_sem:
-                        candidate_map[re_e.id] = re_e
-                        txt = f"{re_e.title or ''} {re_e.summary or ''}".strip()
-                        if txt:
-                            r_vec = embedding_service.embed_text(txt)
-                            sim = embedding_service.cosine_similarity(query_vec, r_vec)
-                            scored_fallbacks.append((sim, re_e))
+                for re_e, r_vec in zip(fb_candidates, fb_vecs, strict=True):
+                    if r_vec:
+                        sim = embedding_service.cosine_similarity(
+                            query_vec or [], r_vec
+                        )
+                        scored_fallbacks.append((sim, re_e))
                 scored_fallbacks.sort(key=lambda x: x[0], reverse=True)
                 for _, fb_entry in scored_fallbacks:
                     if fb_entry.id not in ranked_sem:
@@ -769,7 +785,6 @@ class SQLAlchemyEntryRepository(EntryRepository):
         Returns the number of rows purged.
         """
         from sqlalchemy import delete as sa_delete
-        from sqlalchemy import not_
         from sqlalchemy import update as sa_update
 
         # Time condition:
@@ -797,12 +812,16 @@ class SQLAlchemyEntryRepository(EntryRepository):
             conds.append(EntryModel.category.in_(categories))
 
         if not include_vaulted:
+            # Raw NOT (...) text: SQLAlchemy's not_() cannot negate a
+            # TextClause. COALESCE(...,0) makes missing keys non-vaulted
+            # (json_extract -> NULL -> NOT IN -> NULL would wrongly exclude
+            # rows that lack the is_saved/is_pinned keys entirely).
             not_vaulted_cond = or_(
                 EntryModel.extra_metadata.is_(None),
-                and_(
-                    not_(EntryModel.extra_metadata.like('%"is_important": true%')),
-                    not_(EntryModel.extra_metadata.like('%"is_saved": true%')),
-                    not_(EntryModel.extra_metadata.like('%"is_pinned": true%')),
+                text(
+                    "NOT (COALESCE(json_extract(entries.metadata_json,'$.is_important'),0) IN (1,'true')) "
+                    "AND NOT (COALESCE(json_extract(entries.metadata_json,'$.is_saved'),0) IN (1,'true')) "
+                    "AND NOT (COALESCE(json_extract(entries.metadata_json,'$.is_pinned'),0) IN (1,'true'))"
                 ),
             )
             conds.append(not_vaulted_cond)
@@ -901,8 +920,6 @@ class SQLAlchemyEntryRepository(EntryRepository):
         purged_res = await self._session.execute(purged_stmt)
         purged_count = purged_res.scalar() or 0
 
-        from sqlalchemy import not_
-
         time_cond: Any
         if older_than_days == 0:
             time_cond = True
@@ -924,12 +941,16 @@ class SQLAlchemyEntryRepository(EntryRepository):
             conds.append(EntryModel.category.in_(categories))
 
         if not include_vaulted:
+            # Raw NOT (...) text: SQLAlchemy's not_() cannot negate a
+            # TextClause. COALESCE(...,0) makes missing keys non-vaulted
+            # (json_extract -> NULL -> NOT IN -> NULL would wrongly exclude
+            # rows that lack the is_saved/is_pinned keys entirely).
             not_vaulted_cond = or_(
                 EntryModel.extra_metadata.is_(None),
-                and_(
-                    not_(EntryModel.extra_metadata.like('%"is_important": true%')),
-                    not_(EntryModel.extra_metadata.like('%"is_saved": true%')),
-                    not_(EntryModel.extra_metadata.like('%"is_pinned": true%')),
+                text(
+                    "NOT (COALESCE(json_extract(entries.metadata_json,'$.is_important'),0) IN (1,'true')) "
+                    "AND NOT (COALESCE(json_extract(entries.metadata_json,'$.is_saved'),0) IN (1,'true')) "
+                    "AND NOT (COALESCE(json_extract(entries.metadata_json,'$.is_pinned'),0) IN (1,'true'))"
                 ),
             )
             conds.append(not_vaulted_cond)
@@ -943,9 +964,15 @@ class SQLAlchemyEntryRepository(EntryRepository):
             and_(
                 EntryModel.is_purged.is_(False),
                 or_(
-                    EntryModel.extra_metadata.like('%"is_important": true%'),
-                    EntryModel.extra_metadata.like('%"is_saved": true%'),
-                    EntryModel.extra_metadata.like('%"is_pinned": true%'),
+                    text(
+                        "json_extract(entries.metadata_json,'$.is_important') IN (1,'true')"
+                    ),
+                    text(
+                        "json_extract(entries.metadata_json,'$.is_saved') IN (1,'true')"
+                    ),
+                    text(
+                        "json_extract(entries.metadata_json,'$.is_pinned') IN (1,'true')"
+                    ),
                 ),
             )
         )
@@ -968,50 +995,106 @@ class SQLAlchemyEntryRepository(EntryRepository):
         reason: str | None = None,
         is_user_action: bool = True,
     ) -> Entry:
-        """Toggle or explicitly set an entry's vault/importance status with metadata persistence."""
-        stmt = (
-            select(EntryModel)
-            .options(selectinload(EntryModel.analysis))
-            .where(EntryModel.id == _uuid_to_str(entry_id))
+        """Toggle or explicitly set an entry's vault/importance status.
+
+        The flip is computed atomically in SQL (CASE over the stored JSON
+        document, never a Python-side read-then-write), so concurrent
+        toggles on deferred sessions cannot deadlock on a read->write lock
+        upgrade: each UPDATE takes the RESERVED lock only for its own
+        duration and busy_timeout serializes contenders. Two sequential
+        UPDATEs keep the JSON shaping simple: (1) flags + timestamp/reason
+        values written with '' sentinels for keys that must be removed,
+        (2) top-level json_remove drops those sentinels. All user data
+        (reason, timestamps) is bound-parameterized; MODE/ua fragments are
+        fixed literals chosen from the call arguments.
+        """
+        from sqlalchemy import update as sa_update
+
+        now = datetime.now(UTC)
+        params: dict[str, Any] = {
+            "now_iso": now.isoformat(),
+            "reason": reason,
+            "defr": (
+                "Saved to Vault by User"
+                if is_user_action
+                else "Saved to Vault for In-Depth Analysis"
+            ),
+        }
+        ua = "1" if is_user_action else "0"
+        mc = "entries.metadata_json"
+        # new_state (1/0) over the *stored* document. A bound parameter
+        # cannot hold an expression, so it is inlined verbatim at each use;
+        # SQLite evaluates every reference against the pre-update row.
+        if is_important is None:
+            ns = (
+                f"CASE WHEN COALESCE(json_extract({mc},'$.is_important'),0) "
+                f"OR COALESCE(json_extract({mc},'$.is_saved'),0) THEN 0 ELSE 1 END"
+            )
+        else:
+            ns = "1" if is_important else "0"
+
+        def _removal(uuid_col: str, path: str) -> str:
+            return (
+                f"CASE WHEN json_extract({uuid_col},'{path}') = '' "
+                f"THEN json_remove({uuid_col},'{path}') ELSE {uuid_col} END"
+            )
+
+        # json(CASE ... 'true'/'false') emits real JSON booleans, keeping
+        # stored rows schema-identical to legacy Python-written booleans.
+        # (The json_extract ... IN (1,'true') read filters still accept
+        # 1/0 ints from any rows written by older code.)
+        bool_expr = "json(CASE WHEN ({ns})=1 THEN 'true' ELSE 'false' END)"
+
+        def _bool(e: str) -> str:
+            return bool_expr.format(ns=e)
+
+        meta_sql = (
+            "json_set("
+            f"COALESCE({mc},'{{}}'),"
+            f"'$.is_important', {_bool(ns)}, '$.is_saved', {_bool(ns)},"
+            f"'$.is_pinned', {_bool(ns)},"
+            # json(...) must wrap the outermost expression here: CASE /
+            # COALESCE strip the JSON subtype, which would otherwise store
+            # "true"/"false" strings instead of real booleans.
+            f"'$.is_user_saved', json(CASE WHEN {ua}=1 THEN "
+            f"(CASE WHEN ({ns})=1 THEN 'true' ELSE 'false' END) "
+            f"ELSE (CASE WHEN COALESCE(json_extract({mc},'$.is_user_saved'), 0) "
+            f"IN (1, 'true') THEN 'true' ELSE 'false' END) END),"
+            f"'$.user_saved_at', CASE WHEN {ua}=1 AND ({ns})=1 THEN :now_iso "
+            f"WHEN {ua}=1 AND ({ns})=0 THEN '' "
+            f"ELSE COALESCE(json_extract({mc},'$.user_saved_at'),'') END,"
+            f"'$.saved_at', CASE WHEN ({ns})=1 THEN :now_iso ELSE '' END,"
+            f"'$.importance_reason', CASE WHEN ({ns})=1 THEN "
+            f"COALESCE(:reason, NULLIF(json_extract({mc},'$.importance_reason'), ''), :defr) "
+            f"ELSE COALESCE(json_extract({mc},'$.importance_reason'),'') END)"
         )
-        result = await self._session.execute(stmt)
-        model = result.scalar_one_or_none()
+
+        flip = (
+            sa_update(EntryModel)
+            .where(EntryModel.id == _uuid_to_str(entry_id))
+            .values(
+                extra_metadata=text(meta_sql),
+                is_user_saved=text(
+                    f"CASE WHEN {ua}=1 THEN ({ns}) ELSE is_user_saved END"
+                ),
+                updated_at=now,
+            )
+            .returning(EntryModel)
+        )
+        res = await self._session.execute(flip, params)
+        model = res.scalar_one_or_none()
         if not model:
             raise EntityNotFoundError("Entry", str(entry_id))
 
-        meta = dict(model.extra_metadata or {})
-        current_state = bool(
-            meta.get("is_important", False) or meta.get("is_saved", False)
-        )
-        new_state = (not current_state) if is_important is None else bool(is_important)
-
-        meta["is_important"] = new_state
-        meta["is_saved"] = new_state
-        meta["is_pinned"] = new_state
-        if is_user_action:
-            meta["is_user_saved"] = new_state
-            model.is_user_saved = new_state
-            if new_state:
-                meta["user_saved_at"] = datetime.now(UTC).isoformat()
-            else:
-                meta.pop("user_saved_at", None)
-
-        if new_state:
-            meta["saved_at"] = datetime.now(UTC).isoformat()
-            if reason:
-                meta["importance_reason"] = reason
-            elif not meta.get("importance_reason"):
-                meta["importance_reason"] = (
-                    "Saved to Vault by User"
-                    if is_user_action
-                    else "Saved to Vault for In-Depth Analysis"
-                )
-        else:
-            meta.pop("saved_at", None)
-
-        model.extra_metadata = meta
-        model.updated_at = datetime.now(UTC)
-        await self._session.flush()
+        # Drop the '' sentinels for removed keys (top-level json_remove
+        # expressions read the just-written row inside this same txn).
+        for path in ("$.saved_at", "$.user_saved_at"):
+            await self._session.execute(
+                sa_update(EntryModel)
+                .where(EntryModel.id == _uuid_to_str(entry_id))
+                .values(extra_metadata=text(_removal("metadata_json", path)))
+            )
+        await self._session.refresh(model)
         return self._model_to_entity(model)
 
     async def save_user_notes(self, entry_id: UUID, notes: str) -> Entry:
@@ -1197,11 +1280,20 @@ class SQLAlchemyEntryRepository(EntryRepository):
             stmt = stmt.where(AnalysisModelDB.entry_id.is_(None))
 
         if getattr(filters, "important_only", False):
+            # JSON1 extraction accepts both the legacy JSON booleans
+            # ("is_important": true) and the 1/0 ints written by the atomic
+            # toggle SQL; SQLite compares json_extract results by value.
             stmt = stmt.where(
                 or_(
-                    EntryModel.extra_metadata.like('%"is_important": true%'),
-                    EntryModel.extra_metadata.like('%"is_saved": true%'),
-                    EntryModel.extra_metadata.like('%"is_pinned": true%'),
+                    text(
+                        "json_extract(entries.metadata_json,'$.is_important') IN (1,'true')"
+                    ),
+                    text(
+                        "json_extract(entries.metadata_json,'$.is_saved') IN (1,'true')"
+                    ),
+                    text(
+                        "json_extract(entries.metadata_json,'$.is_pinned') IN (1,'true')"
+                    ),
                 )
             )
 
@@ -1209,7 +1301,9 @@ class SQLAlchemyEntryRepository(EntryRepository):
             stmt = stmt.where(
                 or_(
                     EntryModel.is_user_saved.is_(True),
-                    EntryModel.extra_metadata.like('%"is_user_saved": true%'),
+                    text(
+                        "json_extract(entries.metadata_json,'$.is_user_saved') IN (1,'true')"
+                    ),
                 )
             )
 
@@ -1377,6 +1471,14 @@ class SQLAlchemyEntryRepository(EntryRepository):
                     )
                 )
 
+        # toggle_importance writes the vault flags as SQL 1/0 (JSON ints);
+        # normalize back to Python bools so `meta["is_important"] is True`
+        # callers behave exactly as with the old Python-side toggle.
+        meta = dict(model.extra_metadata or {})
+        for _flag in ("is_important", "is_saved", "is_pinned", "is_user_saved"):
+            if _flag in meta and not isinstance(meta[_flag], bool):
+                meta[_flag] = bool(meta[_flag])
+
         return Entry(
             id=_str_to_uuid(model.id),
             source_id=_str_to_uuid(model.source_id),
@@ -1388,7 +1490,7 @@ class SQLAlchemyEntryRepository(EntryRepository):
             fetched_at=model.fetched_at,
             category=category_enum,
             tags=model.tags or [],
-            metadata=model.extra_metadata or {},
+            metadata=meta,
             created_at=model.created_at,
             updated_at=model.updated_at,
             analysis=analysis,

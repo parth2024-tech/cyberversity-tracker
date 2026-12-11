@@ -4,7 +4,7 @@ Entries API router — optimized for real-time speed.
 Key improvements over v1:
   1. Sources map and watchlist rules are cached in-process (TTL 60s / 30s)
      → no redundant DB hits on every request
-  2. entries.list() and entries.count() run concurrently with asyncio.gather()
+  2. entries.list() and entries.count() share one session snapshot (sequential reads)
      → saves ~200–400ms per request
   3. Watchlist rule fetch is short-circuited when watchlist_only=False
   4. Cache-Control header set for browser-level caching between tab switches
@@ -12,7 +12,6 @@ Key improvements over v1:
 
 from __future__ import annotations
 
-import asyncio
 import html
 import re
 from datetime import UTC, datetime, timedelta
@@ -314,41 +313,50 @@ async def query_serialized_entries(
         or (archetype and archetype != "all")
     )
 
-    async def _list_entries():
-        async with SqlAlchemyUnitOfWork() as uow:
-            if (
-                search
-                and not pre_cve
-                and not high_velocity
-                and not watchlist_only
-                and not important_only
-            ):
-                hybrid_results = await uow.entries.search_hybrid(
-                    query=search,
-                    limit=limit,
-                    offset=offset,
-                    category=cat_enum,
-                    categories=categories_filter,
-                    since=since,
-                    region=region if region != "all" else None,
-                    country=country if country != "all" else None,
-                    max_age_days=None,
-                )
-                if hybrid_results:
-                    return hybrid_results
-            return await uow.entries.list(filters=filters, pagination=pagination)
+    # Lock ordering: the response-cache factory opens its OWN short-lived
+    # read session, and it runs OUTSIDE the entries UoW block, so a cache
+    # miss never holds an open (deferred) transaction across the
+    # single-flight lock wait. With deferred BEGINs, WAL readers stay
+    # concurrent either way; the sequential list+count on one session also
+    # keeps entries/total snapshot-consistent.
+    async def _count_unfiltered() -> int:
+        async with SqlAlchemyUnitOfWork() as count_uow:
+            return await count_uow.entries.count(filters=filters)
 
-    async def _count_entries():
-        async with SqlAlchemyUnitOfWork() as uow:
-            return await uow.entries.count(filters=filters)
+    async with SqlAlchemyUnitOfWork() as uow:
+        if (
+            search
+            and not pre_cve
+            and not high_velocity
+            and not watchlist_only
+            and not important_only
+        ):
+            entries = await uow.entries.search_hybrid(
+                query=search,
+                limit=limit,
+                offset=offset,
+                category=cat_enum,
+                categories=categories_filter,
+                since=since,
+                region=region if region != "all" else None,
+                country=country if country != "all" else None,
+                max_age_days=None,
+            )
+            if not entries:
+                entries = await uow.entries.list(
+                    filters=filters, pagination=pagination
+                )
+        else:
+            entries = await uow.entries.list(
+                filters=filters, pagination=pagination
+            )
+        if has_custom_filters:
+            total = await uow.entries.count(filters=filters)
 
     if not has_custom_filters:
-        entries, total = await asyncio.gather(
-            _list_entries(),
-            response_cache.get_or_set("total_unfiltered_count", 30.0, _count_entries),
+        total = await response_cache.get_or_set(
+            "total_unfiltered_count", 30.0, _count_unfiltered
         )
-    else:
-        entries, total = await asyncio.gather(_list_entries(), _count_entries())
 
     serialized_entries = []
     for e in entries:
@@ -870,7 +878,7 @@ async def toggle_entry_vault(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid entry UUID")
 
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         try:
             updated = await uow.entries.toggle_importance(uid, reason=reason)
             await uow.commit()
@@ -919,7 +927,7 @@ async def save_entry_notes(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid entry UUID")
 
-    async with SqlAlchemyUnitOfWork() as uow:
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
         try:
             updated = await uow.entries.save_user_notes(uid, payload.notes)
             await uow.commit()
@@ -998,7 +1006,7 @@ async def delete_single_entry(
     except ValueError:
         raise HTTPException(status_code=400, detail="Invalid entry UUID")
 
-    service = MonitorService(lambda: SqlAlchemyUnitOfWork())
+    service = MonitorService(lambda: SqlAlchemyUnitOfWork(write=True))
     deleted = await service.delete_entry(uid, hard_delete=hard_delete)
     if not deleted:
         raise HTTPException(
@@ -1035,7 +1043,7 @@ async def batch_delete_entries(
             status_code=400, detail="No valid entry UUIDs provided for deletion"
         )
 
-    service = MonitorService(lambda: SqlAlchemyUnitOfWork())
+    service = MonitorService(lambda: SqlAlchemyUnitOfWork(write=True))
     count = await service.delete_entries_batch(
         valid_uids, hard_delete=payload.hard_delete
     )

@@ -14,6 +14,7 @@ from ai_security_monitor.domain.watchlist import WatchlistRule
 from ai_security_monitor.infrastructure.database.unit_of_work import (
     UnitOfWork,
     get_unit_of_work,
+    get_write_unit_of_work,
 )
 
 watchlist_router = APIRouter(prefix="/watchlist", tags=["Watchlist"])
@@ -72,7 +73,7 @@ async def list_watchlist_rules(uow: UnitOfWork = Depends(get_unit_of_work)):
     "", response_model=WatchlistRuleResponse, status_code=status.HTTP_201_CREATED
 )
 async def create_watchlist_rule(
-    payload: WatchlistRuleCreate, uow: UnitOfWork = Depends(get_unit_of_work)
+    payload: WatchlistRuleCreate, uow: UnitOfWork = Depends(get_write_unit_of_work)
 ):
     """Create a new custom framework watchlist rule."""
     cats = []
@@ -107,7 +108,7 @@ async def create_watchlist_rule(
 
 @watchlist_router.delete("/{rule_id}")
 async def delete_watchlist_rule(
-    rule_id: UUID, uow: UnitOfWork = Depends(get_unit_of_work)
+    rule_id: UUID, uow: UnitOfWork = Depends(get_write_unit_of_work)
 ):
     """Delete a watchlist rule."""
     success = await uow.watchlist.delete(rule_id)
@@ -123,7 +124,7 @@ async def delete_watchlist_rule(
 async def toggle_watchlist_rule(
     rule_id: UUID,
     payload: ToggleRuleRequest,
-    uow: UnitOfWork = Depends(get_unit_of_work),
+    uow: UnitOfWork = Depends(get_write_unit_of_work),
 ):
     """Enable or disable a watchlist rule."""
     try:

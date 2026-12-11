@@ -17,17 +17,21 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from ai_security_monitor.config.settings import data_dir_path
 from ai_security_monitor.core.logging import get_logger
 
 logger = get_logger(__name__)
 
 audio_router = APIRouter(prefix="/audio", tags=["Audio"])
 
-# Directory to cache synthesized speech clips
-CACHE_DIR = Path("data/audio_cache")
-CACHE_DIR.mkdir(parents=True, exist_ok=True)
-
 _AUDIO_CACHE_TTL_SECONDS = 7 * 24 * 3600  # 7 days
+
+
+def _cache_dir() -> Path:
+    """Audio cache directory, resolved lazily (no mkdir at import time)."""
+    d = data_dir_path("audio_cache")
+    d.mkdir(parents=True, exist_ok=True)
+    return d
 
 
 def _cleanup_audio_cache(ttl_seconds: int = _AUDIO_CACHE_TTL_SECONDS) -> int:
@@ -35,7 +39,7 @@ def _cleanup_audio_cache(ttl_seconds: int = _AUDIO_CACHE_TTL_SECONDS) -> int:
     cutoff = time.time() - ttl_seconds
     removed = 0
     try:
-        for mp3 in CACHE_DIR.glob("*.mp3"):
+        for mp3 in _cache_dir().glob("*.mp3"):
             try:
                 if mp3.stat().st_mtime < cutoff:
                     mp3.unlink(missing_ok=True)
@@ -49,8 +53,16 @@ def _cleanup_audio_cache(ttl_seconds: int = _AUDIO_CACHE_TTL_SECONDS) -> int:
     return removed
 
 
-# Run a lightweight cleanup when the module is first imported
-_cleanup_audio_cache()
+# NOTE: no import-time cleanup/mkdir. The TTL sweep runs lazily on first
+# synthesis (see _generate_audio_file) via _maybe_cleanup_audio_cache().
+_cleanup_ran = False
+
+
+def _maybe_cleanup_audio_cache() -> None:
+    global _cleanup_ran
+    if not _cleanup_ran:
+        _cleanup_ran = True
+        _cleanup_audio_cache()
 
 DEFAULT_VOICE = "en-US-GuyNeural"
 
@@ -120,7 +132,7 @@ def _get_cache_path(text: str, voice: str, rate: str) -> Path:
     """Generate deterministic file path based on hash of parameters."""
     key = f"{voice}::{rate}::{text}".strip()
     file_hash = hashlib.sha256(key.encode("utf-8")).hexdigest()
-    return CACHE_DIR / f"{file_hash}.mp3"
+    return _cache_dir() / f"{file_hash}.mp3"
 
 
 async def _synthesize_edge_tts(
@@ -158,6 +170,7 @@ async def _generate_audio_file(
     text: str, voice: str = DEFAULT_VOICE, rate: str = "+0%"
 ) -> Path:
     """Check cache or synthesize audio file."""
+    _maybe_cleanup_audio_cache()
     output_path = _get_cache_path(text, voice, rate)
     if output_path.exists() and output_path.stat().st_size > 0:
         return output_path

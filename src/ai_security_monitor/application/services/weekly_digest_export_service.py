@@ -9,7 +9,7 @@ Key Invariants:
 3. Redistribution Guard: Includes only redistributable fields (title, canonical link, our summary, tags, entities).
 4. Explicit Timezone: Formats dates and schedule headers using the user's explicit timezone.
 5. Multi-Format: Renders Markdown, HTML, and ReportLab PDF (with WeasyPrint fallback if available).
-6. Portability & Archival: Persists to data/digests/weekly/ with optional remote sync hooks.
+6. Portability & Archival: Persists to $DATA_DIR/digests/weekly/ (./data/digests/weekly/ locally) with optional remote sync hooks.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from reportlab.platypus import (
     Spacer,
 )
 
-from ai_security_monitor.config.settings import settings
+from ai_security_monitor.config.settings import data_dir_path, settings
 from ai_security_monitor.core.logging import get_logger
 from ai_security_monitor.domain.entities import Entry
 from ai_security_monitor.domain.repositories import EntryFilters, PaginationParams
@@ -112,8 +112,8 @@ class WeeklyDigestExportService:
         )
         self.output_dir = (
             output_dir
-            or getattr(settings.export, "output_dir", Path("data/digests/weekly"))
-            or Path("data/digests/weekly")
+            or getattr(settings.export, "output_dir", None)
+            or data_dir_path("digests", "weekly")
         )
         self.output_dir.mkdir(parents=True, exist_ok=True)
 
