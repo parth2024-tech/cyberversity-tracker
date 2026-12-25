@@ -53,7 +53,10 @@ async def test_google_news_fetcher_parses_feed(google_news_source: Source):
     mock_resp.status_code = 200
     mock_resp.text = mock_rss_xml
 
-    with patch("httpx.AsyncClient.get", return_value=mock_resp):
+    with patch(
+        "ai_security_monitor.infrastructure.fetchers.google_news_fetcher.safe_get",
+        return_value=mock_resp,
+    ):
         fetcher = GoogleNewsFetcher(google_news_source)
         result = await fetcher.fetch()
 

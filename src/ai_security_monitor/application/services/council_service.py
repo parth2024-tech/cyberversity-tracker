@@ -24,6 +24,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 
 from ai_security_monitor.application.services.claim_verifier import (
@@ -61,6 +62,20 @@ COUNCIL_PERSONAS = (
 DAILY_COST_CAP_USD = 1.00  # Max $1.00 USD/day for council evaluations
 DAILY_TOKEN_CAP = 500_000  # Max 500k tokens/day
 PROMPT_VERSION = "council_v1.0"
+
+
+class BoundedPersonaEvaluationSchema(BaseModel):
+    """Strict bounded output schema for council persona evaluations."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    persona: str = Field(min_length=1, max_length=64)
+    verdict: str = Field(min_length=1, max_length=64)
+    score: float = Field(ge=0.0, le=1.0)
+    observations: list[str] = Field(default_factory=list, max_length=20)
+    reservations: list[str] = Field(default_factory=list, max_length=20)
+    claims: list[str] = Field(default_factory=list, max_length=40)
+    evaluation_mode: str = Field(min_length=1, max_length=32)
 
 
 class CouncilClaimVerifier:
@@ -421,15 +436,15 @@ class MultiAgentCouncilService:
             " ".join(obs + res) + " " + title
         )
 
-        return {
-            "persona": persona,
-            "verdict": verdict,
-            "score": score,
-            "observations": obs,
-            "reservations": res,
-            "claims": all_claims,
-            "evaluation_mode": "heuristic",
-        }
+        return BoundedPersonaEvaluationSchema(
+            persona=persona[:64],
+            verdict=verdict[:64],
+            score=max(0.0, min(1.0, float(score))),
+            observations=[str(o)[:500] for o in obs[:20]],
+            reservations=[str(r)[:500] for r in res[:20]],
+            claims=[str(c)[:300] for c in all_claims[:40]],
+            evaluation_mode="heuristic",
+        ).model_dump()
 
     def _synthesize_consensus(
         self,

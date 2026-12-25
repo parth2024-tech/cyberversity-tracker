@@ -568,11 +568,32 @@
       render();
     });
 
+    function escapeHtml(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function safeUrl(url) {
+      if (!url) return '';
+      const s = String(url).trim();
+      try {
+        const parsed = new URL(s, window.location.origin);
+        return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : '';
+      } catch (_) {
+        return '';
+      }
+    }
+
     canvas.addEventListener('click', e => {
       const coords = getCanvasCoordinates(e);
       const node = findNodeAt(coords.x, coords.y);
-      if (node && node.url) {
-        window.open(node.url, '_blank', 'noopener,noreferrer');
+      const safeHref = node ? safeUrl(node.url) : '';
+      if (safeHref) {
+        window.open(safeHref, '_blank', 'noopener,noreferrer');
       }
     });
 
@@ -658,21 +679,25 @@
 
       tbody.innerHTML = clusters.map(c => {
         const constituentNodes = (c.nodes || []).map(nid => nodeMap.get(nid)).filter(Boolean);
-        const articleLinks = constituentNodes.slice(0, 3).map(n => 
-          `<a href="${n.url}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline block truncate max-w-xs" title="${n.title}">• ${n.title}</a>`
-        ).join('');
+        const articleLinks = constituentNodes.slice(0, 3).map(n => {
+          const safeHref = safeUrl(n.url);
+          const safeTitle = escapeHtml(n.title || '');
+          return safeHref
+            ? `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline block truncate max-w-xs" title="${safeTitle}">• ${safeTitle}</a>`
+            : `<span class="text-slate-400 block truncate max-w-xs" title="${safeTitle}">• ${safeTitle}</span>`;
+        }).join('');
 
-        const regClass = `region-badge-${(c.dominant_region || 'us').toLowerCase().replace(/[^a-z]/g, '')}`;
-        const langsStr = (c.languages || ['en']).map(l => l.toUpperCase()).join(', ');
+        const regClass = `region-badge-${String(c.dominant_region || 'us').toLowerCase().replace(/[^a-z]/g, '')}`;
+        const langsStr = (c.languages || ['en']).map(l => escapeHtml(String(l).toUpperCase())).join(', ');
 
         return `
           <tr class="hover:bg-panel/50 transition-colors">
-            <td class="py-3 px-4 font-semibold text-slate-100">${c.label}</td>
-            <td class="py-3 px-4"><span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold ${regClass}">${c.dominant_region}</span></td>
-            <td class="py-3 px-4 font-mono text-[11px] text-slate-400">${(c.dominant_category || '').replace('_', ' ')}</td>
-            <td class="py-3 px-4 font-mono font-bold text-slate-200">${c.node_count}</td>
+            <td class="py-3 px-4 font-semibold text-slate-100">${escapeHtml(c.label)}</td>
+            <td class="py-3 px-4"><span class="px-2 py-0.5 rounded text-[10px] font-mono font-bold ${regClass}">${escapeHtml(c.dominant_region)}</span></td>
+            <td class="py-3 px-4 font-mono text-[11px] text-slate-400">${escapeHtml(String(c.dominant_category || '').replace('_', ' '))}</td>
+            <td class="py-3 px-4 font-mono font-bold text-slate-200">${Number(c.node_count) || 0}</td>
             <td class="py-3 px-4 font-mono text-slate-400">${langsStr}</td>
-            <td class="py-3 px-4 font-mono text-sky-400">${c.avg_velocity}</td>
+            <td class="py-3 px-4 font-mono text-sky-400">${escapeHtml(c.avg_velocity)}</td>
             <td class="py-3 px-4">${articleLinks}</td>
           </tr>
         `;

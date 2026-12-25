@@ -9,12 +9,13 @@ from __future__ import annotations
 import calendar
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 import feedparser
-import httpx
 
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import safe_get
 from ai_security_monitor.domain.entities import Category, Entry, SourceType
 from ai_security_monitor.domain.value_objects import ContentHash
 from ai_security_monitor.infrastructure.fetchers.base import (
@@ -78,60 +79,61 @@ class GoogleNewsFetcher(BaseFetcher):
         # Google News operator for recency within 14 days
         time_operator = f"when:{max_age_days}d"
 
-        async with httpx.AsyncClient(
-            timeout=self.timeout,
-            headers={"User-Agent": settings.fetch.user_agent},
-            follow_redirects=True,
-        ) as client:
-            for q in queries:
-                full_query = f"{q.strip()} {time_operator}"
-                params = {
-                    "q": full_query,
-                    "hl": language,
-                    "gl": country,
-                    "ceid": ceid,
-                }
-                try:
-                    resp = await client.get(self.BASE_URL, params=params)
-                    if resp.status_code != 200:
-                        logger.warning(
-                            f"Google News search for '{q}' returned status {resp.status_code}"
-                        )
+        headers = {"User-Agent": settings.fetch.user_agent}
+        for q in queries:
+            full_query = f"{q.strip()} {time_operator}"
+            params = {
+                "q": full_query,
+                "hl": language,
+                "gl": country,
+                "ceid": ceid,
+            }
+            target_url = f"{self.BASE_URL}?{urlencode(params)}"
+            try:
+                resp = await safe_get(
+                    target_url,
+                    headers=headers,
+                    timeout=float(self.timeout),
+                )
+                if resp.status_code != 200:
+                    logger.warning(
+                        f"Google News search for '{q}' returned status {resp.status_code}"
+                    )
+                    continue
+
+                feed = feedparser.parse(resp.text)
+                count = 0
+                for item in feed.entries:
+                    link = item.get("link", "").strip()
+                    if not link or link in seen_links:
                         continue
 
-                    feed = feedparser.parse(resp.text)
-                    count = 0
-                    for item in feed.entries:
-                        link = item.get("link", "").strip()
-                        if not link or link in seen_links:
-                            continue
+                    # Check published date
+                    pub_dt = self._parse_pub_date(item)
+                    if pub_dt and pub_dt < cutoff:
+                        continue
 
-                        # Check published date
-                        pub_dt = self._parse_pub_date(item)
-                        if pub_dt and pub_dt < cutoff:
-                            continue
+                    seen_links.add(link)
+                    raw_entries.append(
+                        {
+                            "title": item.get("title", ""),
+                            "link": link,
+                            "summary": item.get("summary", ""),
+                            "published_at": pub_dt or datetime.now(UTC),
+                            "source_title": (
+                                item.get("source", {}).get("title")
+                                if isinstance(item.get("source"), dict)
+                                else ""
+                            ),
+                            "_query": q,
+                        }
+                    )
+                    count += 1
+                    if count >= max_results_per_query:
+                        break
 
-                        seen_links.add(link)
-                        raw_entries.append(
-                            {
-                                "title": item.get("title", ""),
-                                "link": link,
-                                "summary": item.get("summary", ""),
-                                "published_at": pub_dt or datetime.now(UTC),
-                                "source_title": (
-                                    item.get("source", {}).get("title")
-                                    if isinstance(item.get("source"), dict)
-                                    else ""
-                                ),
-                                "_query": q,
-                            }
-                        )
-                        count += 1
-                        if count >= max_results_per_query:
-                            break
-
-                except Exception as e:
-                    logger.warning(f"Error fetching Google News for query '{q}': {e}")
+            except Exception as e:
+                logger.warning(f"Error fetching Google News for query '{q}': {e}")
 
         return raw_entries
 

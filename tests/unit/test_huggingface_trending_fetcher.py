@@ -111,14 +111,9 @@ async def test_rss_curated_repo_link_extraction():
     mock_resp.headers = {"content-type": "application/atom+xml"}
     mock_resp.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_resp)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(return_value=mock_resp),
     ):
         raw = await fetcher._fetch_raw()
 

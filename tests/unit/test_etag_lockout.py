@@ -14,7 +14,6 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import MagicMock
 from uuid import uuid4
 
-import httpx
 import pytest
 
 from ai_security_monitor.domain.entities import Category, Source, SourceType
@@ -66,17 +65,15 @@ async def test_etag_lockout_triggers_full_refetch_when_entries_under_threshold(
     # Second request: no If-None-Match -> returns 200 with feed_xml
     calls = []
 
-    async def mock_get(self_client, url, **kwargs):
-        headers = dict(self_client.headers)
-        if "headers" in kwargs and kwargs["headers"]:
-            headers.update(kwargs["headers"])
-        calls.append(headers)
+    async def mock_safe_get(url, *, headers=None, **kwargs):
+        hdrs = dict(headers or {})
+        calls.append(hdrs)
         resp = MagicMock()
         if (
-            "if-none-match" in headers
-            or "if-modified-since" in headers
-            or "If-None-Match" in headers
-            or "If-Modified-Since" in headers
+            "if-none-match" in hdrs
+            or "if-modified-since" in hdrs
+            or "If-None-Match" in hdrs
+            or "If-Modified-Since" in hdrs
         ):
             resp.status_code = 304
             resp.headers = {"etag": '"stale-etag-token-12345"'}
@@ -92,7 +89,10 @@ async def test_etag_lockout_triggers_full_refetch_when_entries_under_threshold(
             resp.content = feed_xml.encode("utf-8")
         return resp
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
     fetcher = RSSFetcher(locked_out_source)
     result = await fetcher.fetch()
 
@@ -120,8 +120,8 @@ async def test_304_accepted_when_source_has_sufficient_stored_entries(
 
     calls = []
 
-    async def mock_get(self_client, url, **kwargs):
-        calls.append(dict(self_client.headers))
+    async def mock_safe_get(url, *, headers=None, **kwargs):
+        calls.append(dict(headers or {}))
         resp = MagicMock()
         resp.status_code = 304
         resp.headers = {"etag": '"stale-etag-token-12345"'}
@@ -129,7 +129,10 @@ async def test_304_accepted_when_source_has_sufficient_stored_entries(
         resp.content = b""
         return resp
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
     fetcher = RSSFetcher(locked_out_source)
     result = await fetcher.fetch()
 

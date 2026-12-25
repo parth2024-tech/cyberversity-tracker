@@ -79,14 +79,16 @@ async def test_rss_fetcher_conditional_handshake(monkeypatch):
         headers = {}
         content = b""
 
-    async def mock_get(self, url, **kwargs):
-        assert self.headers.get("if-none-match") == '"abc123xyz"'
-        assert self.headers.get("if-modified-since") == "Mon, 19 Oct 2026 12:00:00 GMT"
+    async def mock_safe_get(url, *, headers=None, **kwargs):
+        hdrs = {k.lower(): v for k, v in (headers or {}).items()}
+        assert hdrs.get("if-none-match") == '"abc123xyz"'
+        assert hdrs.get("if-modified-since") == "Mon, 19 Oct 2026 12:00:00 GMT"
         return Mock304Response()
 
-    import httpx
-
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
 
     from ai_security_monitor.infrastructure.fetchers.base import FetchStatus
 
@@ -168,12 +170,13 @@ async def test_trafilatura_extraction_cascade(monkeypatch):
         text = sample_html
         content = sample_html.encode("utf-8")
 
-    import httpx
-
-    async def mock_get(self, url, **kwargs):
+    async def mock_safe_get(url, **kwargs):
         return MockWebResponse()
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.application.services.article_extractor.safe_get",
+        mock_safe_get,
+    )
 
     result = await extractor._extract_generic_web(
         "https://example.com/deepseek-r1", "example.com"

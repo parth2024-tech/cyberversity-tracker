@@ -11,6 +11,10 @@ from datetime import UTC, datetime
 
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import (
+    SafeHTTPResponse,
+    safe_get,
+)
 from ai_security_monitor.core.sanitizer import AIPromptSanitizer
 from ai_security_monitor.domain.entities import Entry, FetchStatus, Source
 from ai_security_monitor.domain.events import (
@@ -67,6 +71,20 @@ class BaseFetcher(ABC):
     def fetcher_type(self) -> str:
         """Unique identifier for this fetcher type."""
         ...
+
+    async def _safe_get(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ) -> SafeHTTPResponse:
+        """Execute an IP-pinned, byte-capped outbound HTTP GET via safe_http."""
+        return await safe_get(
+            url,
+            headers=headers,
+            timeout=float(timeout if timeout is not None else self.timeout),
+        )
 
     @abstractmethod
     async def _fetch_raw(self) -> list[dict]:

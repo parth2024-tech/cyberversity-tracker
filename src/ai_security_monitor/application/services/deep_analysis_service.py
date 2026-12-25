@@ -10,7 +10,58 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from ai_security_monitor.domain.entities import Entry
+
+
+class BoundedBenchmarkItemSchema(BaseModel):
+    """Strict bounded benchmark entry."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    benchmark: str = Field(min_length=1, max_length=200)
+    score: str = Field(min_length=1, max_length=200)
+    standing: str = Field(min_length=1, max_length=200)
+
+
+class BoundedComputeProfileSchema(BaseModel):
+    """Strict bounded compute profile block."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    parameter_scale: str = Field(min_length=1, max_length=100)
+    recommended_vram: str = Field(min_length=1, max_length=200)
+    supported_precision: list[str] = Field(default_factory=list, max_length=12)
+    optimal_runtimes: list[str] = Field(default_factory=list, max_length=12)
+    distributed_support: str = Field(min_length=1, max_length=200)
+
+
+class BoundedDeepAnalysisDossierSchema(BaseModel):
+    """Strict bounded output schema for DeepAnalysisService dossiers."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    entry_id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=500)
+    url: str = Field(max_length=2048)
+    category: str = Field(min_length=1, max_length=100)
+    published_at: str | None = Field(default=None, max_length=100)
+    importance_reason: str = Field(min_length=1, max_length=300)
+    is_important: bool
+    saved_at: str | None = Field(default=None, max_length=100)
+    user_notes: str = Field(max_length=4000)
+    executive_summary: str = Field(min_length=1, max_length=2000)
+    architectural_deep_dive: str = Field(min_length=1, max_length=4000)
+    compute_profile: BoundedComputeProfileSchema
+    benchmarks: list[BoundedBenchmarkItemSchema] = Field(
+        default_factory=list, max_length=16
+    )
+    actionable_checklist: list[str] = Field(default_factory=list, max_length=16)
+    tags: list[str] = Field(default_factory=list, max_length=50)
+    region: str = Field(max_length=64)
+    country: str = Field(max_length=64)
+    decision_brief: dict[str, Any] | str | None = None
 
 
 class DeepAnalysisService:
@@ -65,34 +116,39 @@ class DeepAnalysisService:
         benchmarks = self._build_benchmark_profile(entry)
         checklist = self._build_actionable_checklist(entry, engine)
 
-        return {
-            "entry_id": str(entry.id),
-            "title": title,
-            "url": url,
-            "category": entry.category.value
-            if hasattr(entry.category, "value")
-            else str(entry.category),
-            "published_at": entry.published_at.isoformat()
+        dossier = BoundedDeepAnalysisDossierSchema(
+            entry_id=str(entry.id)[:128],
+            title=title[:500] or "AI Intelligence Dispatch",
+            url=url[:2048],
+            category=(
+                entry.category.value
+                if hasattr(entry.category, "value")
+                else str(entry.category)
+            )[:100],
+            published_at=entry.published_at.isoformat()[:100]
             if entry.published_at
             else None,
-            "importance_reason": importance_reason,
-            "is_important": bool(meta.get("is_important", True)),
-            "saved_at": saved_at,
-            "user_notes": user_notes,
-            "executive_summary": arch_details["executive_summary"],
-            "architectural_deep_dive": arch_details["deep_dive"],
-            "compute_profile": compute_profile,
-            "benchmarks": benchmarks,
-            "actionable_checklist": checklist,
-            "tags": entry.tags or [],
-            "region": meta.get("region", "global").upper(),
-            "country": meta.get("country", "GLOBAL"),
-            "decision_brief": (
+            importance_reason=str(importance_reason)[:300],
+            is_important=bool(meta.get("is_important", True)),
+            saved_at=str(saved_at)[:100] if saved_at else None,
+            user_notes=str(user_notes)[:4000],
+            executive_summary=arch_details["executive_summary"][:2000],
+            architectural_deep_dive=arch_details["deep_dive"][:4000],
+            compute_profile=BoundedComputeProfileSchema.model_validate(compute_profile),
+            benchmarks=[
+                BoundedBenchmarkItemSchema.model_validate(b) for b in benchmarks[:16]
+            ],
+            actionable_checklist=[str(c)[:600] for c in checklist[:16]],
+            tags=[str(t)[:80] for t in (entry.tags or [])[:50]],
+            region=str(meta.get("region", "global")).upper()[:64],
+            country=str(meta.get("country", "GLOBAL"))[:64],
+            decision_brief=(
                 entry.analysis.decision_brief
                 if entry.analysis and entry.analysis.decision_brief
                 else None
             ),
-        }
+        )
+        return dossier.model_dump()
 
     def _infer_importance_reason(self, entry: Entry) -> str:
         """Infer why this item is considered a high-impact intelligence milestone."""

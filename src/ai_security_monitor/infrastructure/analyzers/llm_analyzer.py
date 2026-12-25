@@ -198,7 +198,11 @@ class LLMAnalyzer(BaseAnalyzer):
         )
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
+            async with httpx.AsyncClient(
+                timeout=timeout,
+                trust_env=False,
+                follow_redirects=False,
+            ) as client:
                 try:
                     # 1. Try generate API endpoint
                     resp = await client.post(
@@ -280,6 +284,8 @@ class LLMAnalyzer(BaseAnalyzer):
 
         content = response.choices[0].message.content
         data = parse_slm_json(content) or json.loads(content)
+        if not isinstance(data, dict):
+            raise ValueError("LLM response JSON root must be an object")
 
         usage = getattr(response, "usage", None)
         cache_read = 0
@@ -297,7 +303,11 @@ class LLMAnalyzer(BaseAnalyzer):
         """Call local gateway (Hermes omniroute) API."""
         import httpx
 
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with httpx.AsyncClient(
+            timeout=15,
+            trust_env=False,
+            follow_redirects=False,
+        ) as client:
             response = await client.post(
                 f"{self.gateway_host}/chat/completions",
                 json={
@@ -312,9 +322,12 @@ class LLMAnalyzer(BaseAnalyzer):
             data = response.json()
             content = data["choices"][0]["message"]["content"]
             parsed = parse_slm_json(content)
-            if parsed:
+            if isinstance(parsed, dict):
                 return parsed
-            return json.loads(content)
+            loaded = json.loads(content)
+            if not isinstance(loaded, dict):
+                raise ValueError("Gateway LLM response JSON root must be an object")
+            return loaded
 
     def _get_active_model_name(self) -> str:
         if self.provider == "groq":

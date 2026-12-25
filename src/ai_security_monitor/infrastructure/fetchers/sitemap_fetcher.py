@@ -11,10 +11,10 @@ import re
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 
-import httpx
 from defusedxml import ElementTree
 
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import SafeHTTPResponse, safe_get
 from ai_security_monitor.domain.entities import Entry
 from ai_security_monitor.domain.exceptions import FetchNotModifiedError
 from ai_security_monitor.domain.value_objects import ContentHash
@@ -104,52 +104,53 @@ class SitemapFetcher(BaseFetcher):
         if last_modified:
             stealth_headers["If-Modified-Since"] = str(last_modified)
 
-        response: httpx.Response | None = None
-        async with httpx.AsyncClient(
-            timeout=self.timeout,
-            headers=stealth_headers,
-            follow_redirects=True,
-        ) as client:
-            try:
-                resp = await client.get(self.source.url)
-                if resp.status_code == 304:
-                    stored_count = source_cfg.get("stored_entries_count")
-                    # Defect Ledger D3: Stored validators outlive data (ETag lockout)
-                    if stored_count is not None and stored_count < 3:
-                        logger.warning(
-                            f"Sitemap {self.source.name!r} returned HTTP 304 but only has {stored_count} stored entries. "
-                            "Discarding stale ETag/Last-Modified validators and refetching full payload."
-                        )
-                        if self.source.config is not None:
-                            self.source.config.pop("etag", None)
-                            self.source.config.pop("last_modified", None)
-                        for h_key in (
-                            "if-none-match",
-                            "if-modified-since",
-                            "If-None-Match",
-                            "If-Modified-Since",
-                        ):
-                            client.headers.pop(h_key, None)
-                        refetch_resp = await client.get(self.source.url)
-                        if refetch_resp.status_code == 200:
-                            response = refetch_resp
-                        else:
-                            resp = refetch_resp
+        response: SafeHTTPResponse | None = None
+        try:
+            resp = await safe_get(
+                self.source.url,
+                headers=stealth_headers,
+                timeout=float(self.timeout),
+            )
+            if resp.status_code == 304:
+                stored_count = source_cfg.get("stored_entries_count")
+                # Defect Ledger D3: Stored validators outlive data (ETag lockout)
+                if stored_count is not None and stored_count < 3:
+                    logger.warning(
+                        f"Sitemap {self.source.name!r} returned HTTP 304 but only has {stored_count} stored entries. "
+                        "Discarding stale ETag/Last-Modified validators and refetching full payload."
+                    )
+                    if self.source.config is not None:
+                        self.source.config.pop("etag", None)
+                        self.source.config.pop("last_modified", None)
+                    refetch_headers = {
+                        k: v
+                        for k, v in stealth_headers.items()
+                        if k.lower() not in ("if-none-match", "if-modified-since")
+                    }
+                    refetch_resp = await safe_get(
+                        self.source.url,
+                        headers=refetch_headers,
+                        timeout=float(self.timeout),
+                    )
+                    if refetch_resp.status_code == 200:
+                        response = refetch_resp
+                    else:
+                        resp = refetch_resp
 
-                    if response is None and resp.status_code == 304:
-                        logger.info(
-                            f"Sitemap {self.source.name!r} returned HTTP 304 Not Modified. "
-                            "Sitemap unchanged; zero payload parsed."
-                        )
-                        raise FetchNotModifiedError(self.source.name)
-                if response is None:
-                    resp.raise_for_status()
-                    response = resp
-            except FetchNotModifiedError:
-                raise
-            except Exception as e:
-                logger.warning(f"Failed to fetch sitemap from {self.source.url}: {e}")
-                raise
+                if response is None and resp.status_code == 304:
+                    logger.info(
+                        f"Sitemap {self.source.name!r} returned HTTP 304 Not Modified. "
+                        "Sitemap unchanged; zero payload parsed."
+                    )
+                    raise FetchNotModifiedError(self.source.name)
+            if response is None:
+                resp.raise_for_status()
+                response = resp
+        except FetchNotModifiedError:
+            raise
+        except Exception as e:
+            logger.warning(f"Failed to fetch sitemap from {self.source.url}: {e}")
+            raise
 
         if not response or not response.content:
             return []

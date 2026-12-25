@@ -13,6 +13,7 @@ from dateutil import parser as dt_parser
 
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import SafeHTTPError, safe_get
 from ai_security_monitor.domain.entities import Category, Entry
 from ai_security_monitor.domain.exceptions import FetchNotModifiedError
 from ai_security_monitor.domain.value_objects import ContentHash
@@ -106,100 +107,101 @@ class RSSFetcher(BaseFetcher):
         if last_modified:
             stealth_headers["If-Modified-Since"] = str(last_modified)
 
-        async with httpx.AsyncClient(
-            timeout=min(float(self.timeout), 20.0),
-            headers=stealth_headers,
-            follow_redirects=True,
-        ) as client:
-            for target_url in urls:
-                try:
-                    resp = await client.get(target_url)
+        req_timeout = min(float(self.timeout), 20.0)
+        for target_url in urls:
+            try:
+                resp = await safe_get(
+                    target_url,
+                    headers=stealth_headers,
+                    timeout=req_timeout,
+                )
+                if resp.status_code == 304:
+                    stored_count = source_cfg.get("stored_entries_count")
+                    # Defect Ledger D3: Stored validators outlive data (ETag lockout)
+                    # When a source has < 3 entries stored, ignore 304, drop validators and refetch full payload.
+                    if stored_count is not None and stored_count < 3:
+                        logger.warning(
+                            f"Source {self.source.name!r} returned HTTP 304 but only has {stored_count} stored entries. "
+                            "Discarding stale ETag/Last-Modified validators and refetching full payload."
+                        )
+                        if self.source.config is not None:
+                            self.source.config.pop("etag", None)
+                            self.source.config.pop("last_modified", None)
+                        refetch_headers = {
+                            k: v
+                            for k, v in stealth_headers.items()
+                            if k.lower() not in ("if-none-match", "if-modified-since")
+                        }
+                        refetch_resp = await safe_get(
+                            target_url,
+                            headers=refetch_headers,
+                            timeout=req_timeout,
+                        )
+                        if refetch_resp.status_code == 200:
+                            response = refetch_resp
+                            break
+                        resp = refetch_resp
+
                     if resp.status_code == 304:
-                        stored_count = source_cfg.get("stored_entries_count")
-                        # Defect Ledger D3: Stored validators outlive data (ETag lockout)
-                        # When a source has < 3 entries stored, ignore 304, drop validators and refetch full payload.
-                        if stored_count is not None and stored_count < 3:
-                            logger.warning(
-                                f"Source {self.source.name!r} returned HTTP 304 but only has {stored_count} stored entries. "
-                                "Discarding stale ETag/Last-Modified validators and refetching full payload."
-                            )
-                            if self.source.config is not None:
-                                self.source.config.pop("etag", None)
-                                self.source.config.pop("last_modified", None)
-                            # Remove conditional headers from client for unconditional refetch
-                            for h_key in (
-                                "if-none-match",
-                                "if-modified-since",
-                                "If-None-Match",
-                                "If-Modified-Since",
-                            ):
-                                client.headers.pop(h_key, None)
-                            refetch_resp = await client.get(target_url)
-                            if refetch_resp.status_code == 200:
-                                response = refetch_resp
-                                break
-                            resp = refetch_resp
+                        logger.info(
+                            f"Source {self.source.name!r} returned HTTP 304 Not Modified. "
+                            "Feed unchanged; skipping body payload."
+                        )
+                        raise FetchNotModifiedError(self.source.name)
+                resp.raise_for_status()
+                response = resp
+                break
+            except (FetchNotModifiedError, SafeHTTPError):
+                raise
+            except Exception as req_err:
+                # Attempt TLS impersonation fallback via IP-pinned curl_cffi for WAF / 403 / 429 challenges
+                status_code = getattr(
+                    getattr(req_err, "response", None), "status_code", 0
+                )
+                if status_code in (403, 429, 503) or isinstance(
+                    req_err, (httpx.ConnectError, httpx.ConnectTimeout)
+                ):
+                    try:
+                        # Pass only conditional cache headers (ETag, Last-Modified)
+                        # Never pass manual User-Agent or Sec-Ch-* to prevent JA3 fingerprint mismatch
+                        cond_headers: dict[str, str] = {}
+                        source_cfg_dict = self.source.config or {}
+                        etag_val = source_cfg_dict.get("etag")
+                        lm_val = source_cfg_dict.get("last_modified")
+                        if etag_val:
+                            cond_headers["If-None-Match"] = str(etag_val)
+                        if lm_val:
+                            cond_headers["If-Modified-Since"] = str(lm_val)
 
-                        if resp.status_code == 304:
+                        curl_resp = await curl_cffi_pool.get(
+                            target_url,
+                            timeout=req_timeout,
+                            headers=cond_headers if cond_headers else None,
+                        )
+                        if curl_resp.status_code == 200:
                             logger.info(
-                                f"Source {self.source.name!r} returned HTTP 304 Not Modified. "
-                                "Feed unchanged; skipping body payload."
+                                f"Bypassed WAF/403 block on {target_url} via Chrome TLS impersonation (Pooled)"
                             )
-                            raise FetchNotModifiedError(self.source.name)
-                    resp.raise_for_status()
-                    response = resp
-                    break
-                except FetchNotModifiedError:
-                    raise
-                except Exception as req_err:
-                    # Attempt TLS impersonation fallback via pooled curl_cffi for WAF / 403 / 429 challenges
-                    status_code = getattr(
-                        getattr(req_err, "response", None), "status_code", 0
-                    )
-                    if status_code in (403, 429, 503) or isinstance(
-                        req_err, (httpx.ConnectError, httpx.ConnectTimeout)
-                    ):
-                        try:
-                            # Pass only conditional cache headers (ETag, Last-Modified)
-                            # Never pass manual User-Agent or Sec-Ch-* to prevent JA3 fingerprint mismatch
-                            cond_headers: dict[str, str] = {}
-                            source_cfg_dict = self.source.config or {}
-                            etag_val = source_cfg_dict.get("etag")
-                            lm_val = source_cfg_dict.get("last_modified")
-                            if etag_val:
-                                cond_headers["If-None-Match"] = str(etag_val)
-                            if lm_val:
-                                cond_headers["If-Modified-Since"] = str(lm_val)
+                            response = _DuckResponse(
+                                curl_resp.status_code,
+                                curl_resp.content,
+                                dict(curl_resp.headers),
+                            )
+                            break
+                        elif curl_resp.status_code == 304:
+                            raise FetchNotModifiedError(
+                                f"Feed not modified: {self.source.url}"
+                            )
+                    except (FetchNotModifiedError, SafeHTTPError):
+                        raise
+                    except Exception as curl_err:
+                        logger.debug(
+                            f"curl_cffi fallback failed for {target_url}: {curl_err}"
+                        )
 
-                            curl_resp = await curl_cffi_pool.get(
-                                target_url,
-                                timeout=min(float(self.timeout), 20.0),
-                                headers=cond_headers if cond_headers else None,
-                            )
-                            if curl_resp.status_code == 200:
-                                logger.info(
-                                    f"Bypassed WAF/403 block on {target_url} via Chrome TLS impersonation (Pooled)"
-                                )
-                                response = _DuckResponse(
-                                    curl_resp.status_code,
-                                    curl_resp.content,
-                                    dict(curl_resp.headers),
-                                )
-                                break
-                            elif curl_resp.status_code == 304:
-                                raise FetchNotModifiedError(
-                                    f"Feed not modified: {self.source.url}"
-                                )
-                        except FetchNotModifiedError:
-                            raise
-                        except Exception as curl_err:
-                            logger.debug(
-                                f"curl_cffi fallback failed for {target_url}: {curl_err}"
-                            )
-
-                    last_error = req_err
-                    response = None
-                    continue
+                last_error = req_err
+                response = None
+                continue
 
         if response is None:
             if last_error:
@@ -264,7 +266,16 @@ class RSSFetcher(BaseFetcher):
                         logger.info(
                             f"Auto-discovered live feed URL {discovered_url!r} for {self.source.name!r}"
                         )
-                        refetch_resp = await client.get(discovered_url)
+                        disco_headers = {
+                            k: v
+                            for k, v in stealth_headers.items()
+                            if k.lower() not in ("if-none-match", "if-modified-since")
+                        }
+                        refetch_resp = await safe_get(
+                            discovered_url,
+                            headers=disco_headers,
+                            timeout=req_timeout,
+                        )
                         if refetch_resp.status_code == 200:
                             feed = feedparser.parse(refetch_resp.content)
                             discovered_entries = self._extract_entries(feed)

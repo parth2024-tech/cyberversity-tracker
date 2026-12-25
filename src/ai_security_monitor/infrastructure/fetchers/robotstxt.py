@@ -12,9 +12,8 @@ import asyncio
 from urllib.parse import urlparse
 from urllib.robotparser import RobotFileParser
 
-import httpx
-
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import safe_get
 
 logger = get_logger(__name__)
 
@@ -68,19 +67,20 @@ class RobotsTxtManager:
                         "(KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
                     )
                 }
-                async with httpx.AsyncClient(
-                    timeout=self.timeout, follow_redirects=True, headers=headers
-                ) as client:
-                    resp = await client.get(robots_url)
-                    if resp.status_code == 200:
-                        content = resp.text
-                    elif resp.status_code in (404, 410):
-                        # Missing robots.txt means everything is allowed
-                        content = ""
-                    else:
-                        logger.debug(
-                            f"robots.txt for {domain} returned HTTP {resp.status_code}"
-                        )
+                resp = await safe_get(
+                    robots_url,
+                    headers=headers,
+                    timeout=float(self.timeout),
+                )
+                if resp.status_code == 200:
+                    content = resp.text
+                elif resp.status_code in (404, 410):
+                    # Missing robots.txt means everything is allowed
+                    content = ""
+                else:
+                    logger.debug(
+                        f"robots.txt for {domain} returned HTTP {resp.status_code}"
+                    )
             except Exception as e:
                 logger.debug(f"Failed to fetch robots.txt for {domain}: {e}")
                 content = ""

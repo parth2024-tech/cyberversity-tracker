@@ -14,10 +14,12 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 from bs4 import BeautifulSoup, Comment
 
-# Regex for zero-width characters and bi-directional text overrides
-# commonly used to conceal prompt injection instructions from human inspection
+# Strip invisible characters, bidi overrides/isolates, and Unicode Tag chars
+# (U+E0000–U+E007F) commonly used to conceal prompt injection payloads.
+# Explicitly preserves ZWNJ (\u200c) and ZWJ (\u200d) required for Indic,
+# Persian, and compound emoji rendering.
 _ZWC_PATTERN = re.compile(
-    r"[\u200b\u200c\u200d\ufeff\u2060\u180e\u200e\u200f\u202a-\u202e]"
+    r"[\u200b\ufeff\u2060\u180e\u200e\u200f\u202a-\u202e\u2066-\u2069\U000e0000-\U000e007f]"
 )
 
 # Control characters (excluding \t, \n, \r)

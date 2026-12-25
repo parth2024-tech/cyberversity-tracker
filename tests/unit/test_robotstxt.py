@@ -27,16 +27,11 @@ async def test_robots_manager_can_fetch_allowed():
     mock_resp.status_code = 200
     mock_resp.text = "User-agent: *\nDisallow: /private/\nCrawl-delay: 2\n"
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_resp)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     manager = RobotsTxtManager()
 
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.robotstxt.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.robotstxt.safe_get",
+        new=AsyncMock(return_value=mock_resp),
     ):
         allowed = await manager.can_fetch("https://example.com/public/ai-news")
         disallowed = await manager.can_fetch("https://example.com/private/secret")
@@ -52,16 +47,11 @@ async def test_robots_manager_resilience_on_404():
     mock_resp = MagicMock()
     mock_resp.status_code = 404
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_resp)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     manager = RobotsTxtManager()
 
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.robotstxt.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.robotstxt.safe_get",
+        new=AsyncMock(return_value=mock_resp),
     ):
         allowed = await manager.can_fetch("https://example.com/anything")
 

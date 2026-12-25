@@ -10,9 +10,28 @@ import json
 import re
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict, Field
+
 from ai_security_monitor.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+
+class BoundedLLMAnalysisSchema(BaseModel):
+    """Strict, bounded schema enforcing capability isolation on LLM outputs."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    attack_vector: str = Field(min_length=1, max_length=300)
+    risk_assessment: str = Field(min_length=1, max_length=1200)
+    mitigation: str = Field(min_length=1, max_length=1200)
+    threat_velocity: int = Field(ge=1, le=100)
+    severity_index: int = Field(ge=1, le=100)
+    blast_radius_score: int = Field(ge=0, le=100)
+    affected_ecosystem: list[str] = Field(default_factory=list, max_length=20)
+    attack_archetype: str = Field(min_length=1, max_length=200)
+    weaponization_potential: str = Field(min_length=1, max_length=200)
+    is_pre_cve_warning: bool = False
 
 
 def clean_markdown_fences(text: str) -> str:
@@ -138,20 +157,21 @@ def normalize_slm_analysis_payload(
     payload: dict[str, Any] | None,
     default_title: str = "",
 ) -> dict[str, Any]:
-    """Validate, sanitize, and bound analysis fields from local models."""
+    """Validate, sanitize, and bound analysis fields from local/remote models."""
     if not payload or not isinstance(payload, dict):
-        return {
-            "attack_vector": "Ecosystem Innovation",
-            "risk_assessment": f"Advancement noted in {default_title[:60]}",
-            "mitigation": "Assess integration and runtime suitability",
-            "threat_velocity": 70,
-            "severity_index": 70,
-            "blast_radius_score": 60,
-            "affected_ecosystem": ["AI Ecosystem"],
-            "attack_archetype": "Ecosystem Library",
-            "weaponization_potential": "Production Ready",
-            "is_pre_cve_warning": False,
-        }
+        return BoundedLLMAnalysisSchema(
+            attack_vector="Ecosystem Innovation",
+            risk_assessment=f"Advancement noted in {default_title[:60]}"[:1200]
+            or "Advancement noted",
+            mitigation="Assess integration and runtime suitability",
+            threat_velocity=70,
+            severity_index=70,
+            blast_radius_score=60,
+            affected_ecosystem=["AI Ecosystem"],
+            attack_archetype="Ecosystem Library",
+            weaponization_potential="Production Ready",
+            is_pre_cve_warning=False,
+        ).model_dump()
 
     # Bounded numerical scores
     def _clamp_score(
@@ -167,38 +187,43 @@ def normalize_slm_analysis_payload(
     severity_index = _clamp_score(payload.get("severity_index"), 70)
     blast_radius_score = _clamp_score(payload.get("blast_radius_score"), 60, min_val=0)
 
-    # String sanitization
-    attack_vector = str(payload.get("attack_vector") or "Ecosystem Innovation").strip()
+    # Bounded string sanitization
+    attack_vector = str(payload.get("attack_vector") or "Ecosystem Innovation").strip()[
+        :300
+    ] or "Ecosystem Innovation"
     risk_assessment = str(
         payload.get("risk_assessment") or f"Advancement in {default_title[:60]}"
-    ).strip()
+    ).strip()[:1200] or "Advancement noted"
     mitigation = str(
         payload.get("mitigation") or "Assess integration with local runtime"
-    ).strip()
+    ).strip()[:1200] or "Assess integration with local runtime"
 
-    # Ecosystem list
-    eco = payload.get("affected_ecosystem", ["AI Ecosystem"])
-    if isinstance(eco, str):
-        eco = [e.strip() for e in eco.split(",") if e.strip()]
-    elif not isinstance(eco, list):
+    # Bounded ecosystem list
+    raw_eco = payload.get("affected_ecosystem", ["AI Ecosystem"])
+    if isinstance(raw_eco, str):
+        eco = [e.strip()[:120] for e in raw_eco.split(",") if e.strip()][:20]
+    elif isinstance(raw_eco, list):
+        eco = [str(e).strip()[:120] for e in raw_eco if str(e).strip()][:20]
+    else:
         eco = ["AI Ecosystem"]
 
     archetype = str(
         payload.get("attack_archetype") or "Frontier Foundation Model"
-    ).strip()
+    ).strip()[:200] or "Frontier Foundation Model"
     weaponization = str(
         payload.get("weaponization_potential") or "Production Ready"
-    ).strip()
+    ).strip()[:200] or "Production Ready"
 
-    return {
-        "attack_vector": attack_vector,
-        "risk_assessment": risk_assessment,
-        "mitigation": mitigation,
-        "threat_velocity": threat_velocity,
-        "severity_index": severity_index,
-        "blast_radius_score": blast_radius_score,
-        "affected_ecosystem": eco,
-        "attack_archetype": archetype,
-        "weaponization_potential": weaponization,
-        "is_pre_cve_warning": bool(payload.get("is_pre_cve_warning", False)),
-    }
+    validated = BoundedLLMAnalysisSchema(
+        attack_vector=attack_vector,
+        risk_assessment=risk_assessment,
+        mitigation=mitigation,
+        threat_velocity=threat_velocity,
+        severity_index=severity_index,
+        blast_radius_score=blast_radius_score,
+        affected_ecosystem=eco,
+        attack_archetype=archetype,
+        weaponization_potential=weaponization,
+        is_pre_cve_warning=bool(payload.get("is_pre_cve_warning", False)),
+    )
+    return validated.model_dump()

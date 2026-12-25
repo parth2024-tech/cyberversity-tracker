@@ -38,6 +38,17 @@ const ReelsDeck = (() => {
       .replace(/'/g, '&#39;');
   }
 
+  function safeUrl(url) {
+    if (!url) return '';
+    const s = String(url).trim();
+    try {
+      const parsed = new URL(s, window.location.origin);
+      return (parsed.protocol === 'http:' || parsed.protocol === 'https:') ? parsed.href : '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   function hideToast() {
     clearTimeout(toastTimer);
     toastTimer = null;
@@ -178,6 +189,20 @@ const ReelsDeck = (() => {
       ? `<p class="card-summary">${escapeHtml(card.summary)}</p>`
       : '';
 
+    const safeCardUrl = safeUrl(card.url);
+    const sourceLinkHtml = safeCardUrl
+      ? `<a href="${escapeHtml(safeCardUrl)}"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="action-btn"
+            title="Open source repository or article"
+            aria-label="Open source link">
+           <i data-lucide="external-link" class="w-5 h-5"></i>
+         </a>`
+      : `<button type="button" class="action-btn" disabled title="No valid source link" aria-label="No valid source link">
+           <i data-lucide="external-link" class="w-5 h-5" style="opacity:0.4;"></i>
+         </button>`;
+
     return `
       <section class="reel-card ${escapeHtml(card.accent_class)}" id="card-${escapeHtml(card.id)}" data-id="${escapeHtml(card.id)}" data-index="${index}" aria-label="${escapeHtml(card.title)}">
         <div class="reel-stage">
@@ -212,7 +237,8 @@ const ReelsDeck = (() => {
               <button type="button"
                       class="action-btn ${isSaved ? 'saved' : ''}"
                       id="vault-btn-${escapeHtml(card.id)}"
-                      onclick="ReelsDeck.toggleVault('${escapeHtml(card.id)}')"
+                      data-action="vault"
+                      data-entry-id="${escapeHtml(card.id)}"
                       title="${isSaved ? 'Remove from Vault' : 'Save to Vault'}"
                       aria-label="Toggle Vault bookmark">
                 <i data-lucide="${isSaved ? 'bookmark-check' : 'bookmark'}" class="w-5 h-5"></i>
@@ -223,7 +249,8 @@ const ReelsDeck = (() => {
             <div class="action-item">
               <button type="button"
                       class="action-btn"
-                      onclick="ReelsDeck.openDeepDive('${escapeHtml(card.id)}')"
+                      data-action="deep-dive"
+                      data-entry-id="${escapeHtml(card.id)}"
                       title="Deep Technical Dossier"
                       aria-label="Inspect deep technical details">
                 <i data-lucide="microscope" class="w-5 h-5" style="color: var(--cyan);"></i>
@@ -234,7 +261,8 @@ const ReelsDeck = (() => {
             <div class="action-item">
               <button type="button"
                       class="action-btn"
-                      onclick="ReelsDeck.skipCard('${escapeHtml(card.id)}')"
+                      data-action="skip"
+                      data-entry-id="${escapeHtml(card.id)}"
                       title="Dismiss and hide permanently"
                       aria-label="Dismiss card">
                 <i data-lucide="chevron-down" class="w-5 h-5"></i>
@@ -243,21 +271,16 @@ const ReelsDeck = (() => {
             </div>
 
             <div class="action-item">
-              <a href="${escapeHtml(card.url)}"
-                 target="_blank"
-                 rel="noopener noreferrer"
-                 class="action-btn"
-                 title="Open source repository or article"
-                 aria-label="Open source link">
-                <i data-lucide="external-link" class="w-5 h-5"></i>
-              </a>
+              ${sourceLinkHtml}
               <span class="action-label">Source</span>
             </div>
 
             <div class="action-item">
               <button type="button"
                       class="action-btn"
-                      onclick="ReelsDeck.shareCard('${encodeURIComponent(card.title)}', '${escapeHtml(card.url)}')"
+                      data-action="share"
+                      data-share-title="${escapeHtml(card.title)}"
+                      data-share-url="${escapeHtml(safeCardUrl)}"
                       title="Share link"
                       aria-label="Share card link">
                 <i data-lucide="share-2" class="w-5 h-5"></i>
@@ -290,9 +313,9 @@ const ReelsDeck = (() => {
           </p>
 
           <div style="display: flex; gap: 8px; margin-top: 6px; width: 100%; justify-content: center; flex-wrap: wrap;">
-            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('top')">⚡ Top</button>
-            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('repos')">📦 Repos</button>
-            <button type="button" class="filter-pill" style="flex:1;" onclick="ReelsDeck.setMode('research')">🧪 Research</button>
+            <button type="button" class="filter-pill" style="flex:1;" data-action="set-mode" data-mode="top">⚡ Top</button>
+            <button type="button" class="filter-pill" style="flex:1;" data-action="set-mode" data-mode="repos">📦 Repos</button>
+            <button type="button" class="filter-pill" style="flex:1;" data-action="set-mode" data-mode="research">🧪 Research</button>
           </div>
         </div>
       </section>
@@ -494,14 +517,19 @@ const ReelsDeck = (() => {
   }
 
   function shareCard(titleEncoded, url) {
+    const cleanUrl = safeUrl(url);
+    if (!cleanUrl) {
+      showToast('No valid http(s) link to share');
+      return;
+    }
     if (navigator.clipboard) {
-      navigator.clipboard.writeText(url).then(() => {
+      navigator.clipboard.writeText(cleanUrl).then(() => {
         showToast('🔗 Link copied to clipboard');
       }).catch(() => {
-        showToast('Share link: ' + url);
+        showToast('Share link: ' + cleanUrl);
       });
     } else {
-      showToast('Share link: ' + url);
+      showToast('Share link: ' + cleanUrl);
     }
   }
 
@@ -572,11 +600,15 @@ const ReelsDeck = (() => {
           }
 
           <div style="display:flex; justify-content:space-between; align-items:center; margin-top:8px; gap:10px; flex-wrap:wrap;">
-            <a href="${escapeHtml(entry.url)}" target="_blank" rel="noopener noreferrer" class="load-more-btn">
-              <i data-lucide="external-link" class="w-4 h-4"></i>
-              <span>Open Canonical Source</span>
-            </a>
-            <button type="button" onclick="ReelsDeck.toggleVault('${escapeHtml(entryId)}')" class="filter-pill" style="padding:9px 16px;">
+            ${
+              safeUrl(entry.url)
+                ? `<a href="${escapeHtml(safeUrl(entry.url))}" target="_blank" rel="noopener noreferrer" class="load-more-btn">
+                     <i data-lucide="external-link" class="w-4 h-4"></i>
+                     <span>Open Canonical Source</span>
+                   </a>`
+                : ''
+            }
+            <button type="button" data-action="vault" data-entry-id="${escapeHtml(entryId)}" class="filter-pill" style="padding:9px 16px;">
               Toggle Vault
             </button>
           </div>
@@ -687,8 +719,32 @@ const ReelsDeck = (() => {
     });
   }
 
+  function setupDelegatedActions() {
+    const handleActionClick = (e) => {
+      const btn = e.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-action');
+      const entryId = btn.getAttribute('data-entry-id');
+      if (action === 'vault' && entryId) {
+        toggleVault(entryId);
+      } else if (action === 'deep-dive' && entryId) {
+        openDeepDive(entryId);
+      } else if (action === 'skip' && entryId) {
+        skipCard(entryId);
+      } else if (action === 'share') {
+        shareCard(btn.getAttribute('data-share-title') || '', btn.getAttribute('data-share-url') || '');
+      } else if (action === 'set-mode') {
+        const mode = btn.getAttribute('data-mode');
+        if (mode) setMode(mode);
+      }
+    };
+    if (scroller) scroller.addEventListener('click', handleActionClick);
+    if (dialogContentEl) dialogContentEl.addEventListener('click', handleActionClick);
+  }
+
   function init() {
     loadDismissedIds();
+    setupDelegatedActions();
     setupKeyboardNavigation();
     loadBatch(true);
   }

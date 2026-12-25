@@ -49,10 +49,13 @@ async def test_404_response_recorded_as_error(test_rss_source: Source, monkeypat
         "Client error '404 Not Found'", request=MagicMock(), response=resp
     )
 
-    async def mock_get(self_client, url, **kwargs):
+    async def mock_safe_get(url, **kwargs):
         return resp
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
 
     fetcher = RSSFetcher(test_rss_source)
     result = await fetcher.fetch()
@@ -71,10 +74,13 @@ async def test_500_response_recorded_as_error(test_rss_source: Source, monkeypat
         "Server error '500 Internal Server Error'", request=MagicMock(), response=resp
     )
 
-    async def mock_get(self_client, url, **kwargs):
+    async def mock_safe_get(url, **kwargs):
         return resp
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
 
     fetcher = RSSFetcher(test_rss_source)
     result = await fetcher.fetch()
@@ -97,10 +103,13 @@ async def test_html_landing_page_as_feed_recorded_as_error(
     resp.text = html_content.decode("utf-8")
     resp.raise_for_status.return_value = None
 
-    async def mock_get(self_client, url, **kwargs):
+    async def mock_safe_get(url, **kwargs):
         return resp
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
 
     fetcher = RSSFetcher(test_rss_source)
     result = await fetcher.fetch()
@@ -121,10 +130,13 @@ async def test_304_with_data_recorded_as_not_modified(
     resp.headers = {}
     resp.content = b""
 
-    async def mock_get(self_client, url, **kwargs):
+    async def mock_safe_get(url, **kwargs):
         return resp
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
 
     fetcher = RSSFetcher(test_rss_source)
     result = await fetcher.fetch()
@@ -158,7 +170,7 @@ async def test_304_without_data_discards_validators_and_fetches_fresh(
 
     calls = 0
 
-    async def mock_get(self_client, url, **kwargs):
+    async def mock_safe_get(url, **kwargs):
         nonlocal calls
         calls += 1
         resp = MagicMock()
@@ -173,7 +185,10 @@ async def test_304_without_data_discards_validators_and_fetches_fresh(
             resp.text = feed_xml
         return resp
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        mock_safe_get,
+    )
 
     fetcher = RSSFetcher(test_rss_source)
     result = await fetcher.fetch()

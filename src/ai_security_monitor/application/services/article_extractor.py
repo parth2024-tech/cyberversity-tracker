@@ -11,10 +11,10 @@ import html
 import re
 from urllib.parse import urlparse
 
-import httpx
 from bs4 import BeautifulSoup
 
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import safe_get
 from ai_security_monitor.domain.entities import Entry
 
 logger = get_logger(__name__)
@@ -222,21 +222,22 @@ class ArticleExtractor:
             f"https://raw.githubusercontent.com/{owner}/{repo}/HEAD/README.md",
         ]
 
-        async with httpx.AsyncClient(
-            timeout=self.timeout, headers=self._headers, follow_redirects=True
-        ) as client:
-            for raw_url in raw_urls:
-                try:
-                    res = await client.get(raw_url)
-                    if res.status_code == 200 and res.text:
-                        parsed = self._parse_markdown_readme(res.text, repo)
-                        if parsed and len(parsed.split()) >= 40:
-                            return parsed
-                except Exception as _fetch_err:
-                    logger.debug(
-                        f"GitHub README fetch failed for {raw_url}: {_fetch_err}"
-                    )
-                    continue
+        for raw_url in raw_urls:
+            try:
+                res = await safe_get(
+                    raw_url,
+                    headers=self._headers,
+                    timeout=float(self.timeout),
+                )
+                if res.status_code == 200 and res.text:
+                    parsed = self._parse_markdown_readme(res.text, repo)
+                    if parsed and len(parsed.split()) >= 40:
+                        return parsed
+            except Exception as _fetch_err:
+                logger.debug(
+                    f"GitHub README fetch failed for {raw_url}: {_fetch_err}"
+                )
+                continue
         return None
 
     def _parse_markdown_readme(self, md_text: str, repo_name: str) -> str:
@@ -289,29 +290,30 @@ class ArticleExtractor:
         api_url = f"http://export.arxiv.org/api/query?id_list={arxiv_id}"
 
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, headers=self._headers, follow_redirects=True
-            ) as client:
-                res = await client.get(api_url)
-                if res.status_code == 200 and res.text:
-                    from defusedxml.ElementTree import fromstring as safe_xml_fromstring
+            res = await safe_get(
+                api_url,
+                headers=self._headers,
+                timeout=float(self.timeout),
+            )
+            if res.status_code == 200 and res.text:
+                from defusedxml.ElementTree import fromstring as safe_xml_fromstring
 
-                    root = safe_xml_fromstring(res.content)
-                    raw_abs = None
-                    for elem in root.iter():
-                        if elem.tag.endswith("summary") and elem.text:
-                            raw_abs = elem.text.strip().replace("\n", " ")
-                            break
-                    if raw_abs:
-                        # Clean LaTeX math
-                        raw_abs = re.sub(r"\$(.*?)\$", r"\1", raw_abs)
-                        raw_abs = re.sub(
-                            r"\\(?:mathcal|mathbb|mathbf|text|mathrm)\{([^}]+)\}",
-                            r"\1",
-                            raw_abs,
-                        )
-                        raw_abs = re.sub(r"\s+", " ", raw_abs).strip()
-                        return raw_abs
+                root = safe_xml_fromstring(res.content)
+                raw_abs = None
+                for elem in root.iter():
+                    if elem.tag.endswith("summary") and elem.text:
+                        raw_abs = elem.text.strip().replace("\n", " ")
+                        break
+                if raw_abs:
+                    # Clean LaTeX math
+                    raw_abs = re.sub(r"\$(.*?)\$", r"\1", raw_abs)
+                    raw_abs = re.sub(
+                        r"\\(?:mathcal|mathbb|mathbf|text|mathrm)\{([^}]+)\}",
+                        r"\1",
+                        raw_abs,
+                    )
+                    raw_abs = re.sub(r"\s+", " ", raw_abs).strip()
+                    return raw_abs
         except Exception as e:
             logger.debug(f"arXiv API extraction failed for {arxiv_id}: {e}")
         return None
@@ -325,14 +327,15 @@ class ArticleExtractor:
         raw_url = f"https://huggingface.co/{org}/{model}/raw/main/README.md"
 
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, headers=self._headers, follow_redirects=True
-            ) as client:
-                res = await client.get(raw_url)
-                if res.status_code == 200 and res.text:
-                    # Strip YAML frontmatter
-                    cleaned = re.sub(r"^---[\s\S]*?---", "", res.text)
-                    return self._parse_markdown_readme(cleaned, model)
+            res = await safe_get(
+                raw_url,
+                headers=self._headers,
+                timeout=float(self.timeout),
+            )
+            if res.status_code == 200 and res.text:
+                # Strip YAML frontmatter
+                cleaned = re.sub(r"^---[\s\S]*?---", "", res.text)
+                return self._parse_markdown_readme(cleaned, model)
         except Exception as e:
             logger.debug(f"Hugging Face extraction failed for {org}/{model}: {e}")
         return None
@@ -340,31 +343,32 @@ class ArticleExtractor:
     async def _extract_generic_web(self, url: str, domain: str) -> str | None:
         """Scrape and parse substantive article body using Trafilatura recall cascade."""
         try:
-            async with httpx.AsyncClient(
-                timeout=self.timeout, headers=self._headers, follow_redirects=True
-            ) as client:
-                res = await client.get(url)
-                if res.status_code == 200 and "text/html" in res.headers.get(
-                    "content-type", ""
-                ):
-                    # 1. Cascade Tier 1: Trafilatura decision-tree extraction (favor_recall=True)
-                    try:
-                        import trafilatura
+            res = await safe_get(
+                url,
+                headers=self._headers,
+                timeout=float(self.timeout),
+            )
+            if res.status_code == 200 and "text/html" in res.headers.get(
+                "content-type", ""
+            ):
+                # 1. Cascade Tier 1: Trafilatura decision-tree extraction (favor_recall=True)
+                try:
+                    import trafilatura
 
-                        extracted_text = trafilatura.extract(
-                            res.text,
-                            favor_recall=True,
-                            include_comments=False,
-                            include_tables=False,
-                            output_format="txt",
-                        )
-                        if extracted_text and len(extracted_text.split()) >= 45:
-                            return self._clean_raw_text(extracted_text)
-                    except Exception as traf_err:
-                        logger.debug(f"Trafilatura cascade fallback: {traf_err}")
+                    extracted_text = trafilatura.extract(
+                        res.text,
+                        favor_recall=True,
+                        include_comments=False,
+                        include_tables=False,
+                        output_format="txt",
+                    )
+                    if extracted_text and len(extracted_text.split()) >= 45:
+                        return self._clean_raw_text(extracted_text)
+                except Exception as traf_err:
+                    logger.debug(f"Trafilatura cascade fallback: {traf_err}")
 
-                    # 2. Cascade Tier 2: Heuristic DOM parsing with BeautifulSoup
-                    return self._parse_html_body(res.content, domain)
+                # 2. Cascade Tier 2: Heuristic DOM parsing with BeautifulSoup
+                return self._parse_html_body(res.content, domain)
         except Exception as err:
             logger.debug(f"Direct scrape failed for {url} ({err})")
         return None

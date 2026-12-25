@@ -4,10 +4,10 @@ from ai_security_monitor.core.sanitizer import AIPromptSanitizer
 
 
 def test_sanitize_text_strips_zero_width_chars():
-    # Text with zero-width spaces and joiners
+    # Strip invisible zero-width spaces/join-free controls while preserving ZWNJ (\u200c) and ZWJ (\u200d)
     raw = "Deep\u200bSeek\u200c-R1\ufeff Reasoning\u2060 Model"
     cleaned = AIPromptSanitizer.sanitize_text(raw)
-    assert cleaned == "DeepSeek-R1 Reasoning Model"
+    assert cleaned == "DeepSeek\u200c-R1 Reasoning Model"
 
 
 def test_sanitize_text_strips_control_characters():

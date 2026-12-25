@@ -53,17 +53,13 @@ async def test_rss_fetcher_parses_entries(rss_source: Source):
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.content = RSS_FEED_XML
+    mock_response.headers = {}
     mock_response.encoding = "utf-8"
     mock_response.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(return_value=mock_response),
     ):
         fetcher = RSSFetcher(rss_source)
         raw = await fetcher._fetch_raw()
@@ -109,17 +105,13 @@ async def test_rss_fetcher_fallback_mirror_on_primary_failure(rss_source: Source
     success_response = MagicMock()
     success_response.status_code = 200
     success_response.content = RSS_FEED_XML
+    success_response.headers = {}
     success_response.encoding = "utf-8"
     success_response.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(side_effect=[error_response, success_response])
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(side_effect=[error_response, success_response]),
     ):
         fetcher = RSSFetcher(rss_source)
         raw = await fetcher._fetch_raw()
@@ -164,17 +156,13 @@ async def test_rss_fetcher_fuzzy_date_parsing(rss_source: Source):
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.content = nonstandard_xml
+    mock_response.headers = {}
     mock_response.encoding = "utf-8"
     mock_response.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(return_value=mock_response),
     ):
         fetcher = RSSFetcher(rss_source)
         raw = await fetcher._fetch_raw()
@@ -211,17 +199,13 @@ async def test_rss_fetcher_require_ai_filtering(rss_source: Source):
     mock_response = MagicMock()
     mock_response.status_code = 200
     mock_response.content = mixed_xml
+    mock_response.headers = {}
     mock_response.encoding = "utf-8"
     mock_response.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(return_value=mock_response),
     ):
         fetcher = RSSFetcher(rss_source)
         raw = await fetcher._fetch_raw()
@@ -246,14 +230,9 @@ async def test_rss_fetcher_extracts_json_api_payload(rss_source: Source):
     mock_response.headers = {"content-type": "application/json"}
     mock_response.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(return_value=mock_response),
     ):
         fetcher = RSSFetcher(rss_source)
         raw = await fetcher._fetch_raw()
@@ -290,14 +269,9 @@ async def test_rss_fetcher_extracts_html_portal_cards(rss_source: Source):
     mock_response.headers = {"content-type": "text/html"}
     mock_response.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(return_value=mock_response)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(return_value=mock_response),
     ):
         fetcher = RSSFetcher(rss_source)
         raw = await fetcher._fetch_raw()
@@ -331,14 +305,9 @@ async def test_rss_fetcher_auto_discovers_feed_link_in_html_head(rss_source: Sou
     resp_xml.headers = {"content-type": "application/rss+xml"}
     resp_xml.raise_for_status = MagicMock()
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(side_effect=[resp_html, resp_xml])
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     with patch(
-        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-        return_value=mock_client,
+        "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+        new=AsyncMock(side_effect=[resp_html, resp_xml]),
     ):
         fetcher = RSSFetcher(rss_source)
         raw = await fetcher._fetch_raw()
@@ -355,25 +324,28 @@ async def test_rss_fetcher_curl_cffi_impersonation_on_403(rss_source: Source):
     http_err_resp.status_code = 403
     http_403_err = httpx.HTTPStatusError("Forbidden", request=MagicMock(), response=http_err_resp)
 
-    mock_client = AsyncMock()
-    mock_client.get = AsyncMock(side_effect=http_403_err)
-    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
-    mock_client.__aexit__ = AsyncMock(return_value=None)
-
     mock_curl_resp = MagicMock()
     mock_curl_resp.status_code = 200
-    mock_curl_resp.content = RSS_FEED_XML
     mock_curl_resp.headers = {"content-type": "application/rss+xml"}
 
+    async def _fake_curl_get(*args, content_callback=None, **kwargs):
+        if content_callback is not None:
+            content_callback(RSS_FEED_XML)
+        return mock_curl_resp
+
     mock_curl_session = AsyncMock()
-    mock_curl_session.get = AsyncMock(return_value=mock_curl_resp)
+    mock_curl_session.get = AsyncMock(side_effect=_fake_curl_get)
     mock_curl_session.__aenter__ = AsyncMock(return_value=mock_curl_session)
     mock_curl_session.__aexit__ = AsyncMock(return_value=None)
 
     with (
         patch(
-            "ai_security_monitor.infrastructure.fetchers.rss_fetcher.httpx.AsyncClient",
-            return_value=mock_client,
+            "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+            new=AsyncMock(side_effect=http_403_err),
+        ),
+        patch(
+            "ai_security_monitor.infrastructure.fetchers.curl_cffi_pool.resolve_and_pin_ip",
+            new=AsyncMock(return_value="93.184.216.34"),
         ),
         patch(
             "curl_cffi.requests.AsyncSession",

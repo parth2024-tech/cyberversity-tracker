@@ -2753,23 +2753,23 @@
 
             <!-- Quick Action Buttons -->
             <div class="flex items-center gap-2 font-mono text-xs flex-wrap">
-              <button onclick="openDeepAnalysisModal('${entry.id}')" class="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 hover:border-amber-400 text-amber-300 transition flex items-center gap-1.5 text-xs font-mono font-semibold" title="Launch Deep Technical Analysis & Compute Profile">
+              <button onclick="openDeepAnalysisModal('${escapeHtml(entry.id)}')" class="px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 hover:border-amber-400 text-amber-300 transition flex items-center gap-1.5 text-xs font-mono font-semibold" title="Launch Deep Technical Analysis & Compute Profile">
                 <i data-lucide="microscope" class="w-3.5 h-3.5 text-amber-400"></i>
                 <span>DEEP ANALYSIS</span>
               </button>
-              <button onclick="VoiceRadar.speakSingleEntry('${entry.id}')" class="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 hover:border-cyan-400 text-cyan-300 transition flex items-center gap-1.5 text-xs font-mono" title="Listen to Readout">
+              <button onclick="VoiceRadar.speakSingleEntry('${escapeHtml(entry.id)}')" class="px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 hover:border-cyan-400 text-cyan-300 transition flex items-center gap-1.5 text-xs font-mono" title="Listen to Readout">
                 <i data-lucide="volume-2" class="w-3.5 h-3.5 text-cyan-400"></i>
                 <span>LISTEN</span>
               </button>
-              <button onclick="togglePinThreatFromModal('${entry.id}')" id="modal-pin-btn" class="px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/[0.08] hover:border-amber-400/40 text-slate-300 hover:text-amber-300 transition flex items-center gap-1.5 text-xs font-mono" title="Pin / Bookmark this item">
+              <button onclick="togglePinThreatFromModal('${escapeHtml(entry.id)}')" id="modal-pin-btn" class="px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/[0.08] hover:border-amber-400/40 text-slate-300 hover:text-amber-300 transition flex items-center gap-1.5 text-xs font-mono" title="Pin / Bookmark this item">
                 <i data-lucide="star" class="w-3.5 h-3.5 ${Boolean(isThreatPinned(entry.id) || entry.is_important || isThreatVaulted(entry.id)) ? 'text-amber-400 fill-amber-400' : ''}"></i>
                 <span id="modal-pin-text">${Boolean(isThreatPinned(entry.id) || entry.is_important || isThreatVaulted(entry.id)) ? 'PINNED' : 'PIN'}</span>
               </button>
-              <button onclick="toggleVaultFromInspectModal('${entry.id}')" id="modal-vault-btn" class="px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/[0.08] hover:border-amber-400/40 text-slate-300 hover:text-amber-300 transition flex items-center gap-1.5 text-xs font-mono" title="Keep in Permanent Vault (Exempt from purge)">
+              <button onclick="toggleVaultFromInspectModal('${escapeHtml(entry.id)}')" id="modal-vault-btn" class="px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/[0.08] hover:border-amber-400/40 text-slate-300 hover:text-amber-300 transition flex items-center gap-1.5 text-xs font-mono" title="Keep in Permanent Vault (Exempt from purge)">
                 <i data-lucide="archive" class="w-3.5 h-3.5 ${Boolean(entry.is_important || (entry.metadata && (entry.metadata.is_important || entry.metadata.is_saved || entry.metadata.is_pinned)) || (typeof isThreatVaulted === 'function' && isThreatVaulted(entry.id))) ? 'text-amber-400' : ''}"></i>
                 <span id="modal-vault-text">${Boolean(entry.is_important || (entry.metadata && (entry.metadata.is_important || entry.metadata.is_saved || entry.metadata.is_pinned)) || (typeof isThreatVaulted === 'function' && isThreatVaulted(entry.id))) ? 'IN VAULT' : 'KEEP IN VAULT'}</span>
               </button>
-              <button onclick="deleteSingleEntryCard('${entry.id}', true)" id="modal-delete-btn" class="px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/30 hover:border-rose-400 hover:bg-rose-500/20 text-rose-300 hover:text-white transition flex items-center gap-1.5 text-xs font-mono" title="Permanently delete this entry from database">
+              <button onclick="deleteSingleEntryCard('${escapeHtml(entry.id)}', true)" id="modal-delete-btn" class="px-2.5 py-1 rounded-lg bg-rose-500/10 border border-rose-500/30 hover:border-rose-400 hover:bg-rose-500/20 text-rose-300 hover:text-white transition flex items-center gap-1.5 text-xs font-mono" title="Permanently delete this entry from database">
                 <i data-lucide="trash-2" class="w-3.5 h-3.5 text-rose-400"></i>
                 <span>DELETE</span>
               </button>
@@ -2936,13 +2936,13 @@
           <!-- Footer Actions -->
           <div class="pt-4 flex items-center justify-between border-t border-white/[0.06] flex-wrap gap-3">
             <div class="flex items-center gap-2 flex-wrap">
-              <button onclick="openDeepAnalysisModal('${entry.id}')" class="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 font-medium text-xs font-mono tracking-wider flex items-center gap-1.5 transition" title="Examine Architectural & Compute Dossier">
+              <button onclick="openDeepAnalysisModal('${escapeHtml(entry.id)}')" class="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-300 font-medium text-xs font-mono tracking-wider flex items-center gap-1.5 transition" title="Examine Architectural & Compute Dossier">
                 <i data-lucide="microscope" class="w-3.5 h-3.5 text-amber-400"></i> Technical Dossier
               </button>
-              <button onclick="downloadSingleEntryPdf('${entry.id}')" class="px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-200 font-medium text-xs font-mono tracking-wider flex items-center gap-1.5 transition" title="Download formatted intelligence dossier PDF">
+              <button onclick="downloadSingleEntryPdf('${escapeHtml(entry.id)}')" class="px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 text-sky-200 font-medium text-xs font-mono tracking-wider flex items-center gap-1.5 transition" title="Download formatted intelligence dossier PDF">
                 <i data-lucide="file-down" class="w-3.5 h-3.5 text-sky-400"></i> Download PDF
               </button>
-              <button onclick="copySingleEntryMarkdown('${entry.id}')" id="modal-copy-btn" class="px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-slate-300 hover:text-white font-medium text-xs font-mono tracking-wider flex items-center gap-1.5 transition">
+              <button onclick="copySingleEntryMarkdown('${escapeHtml(entry.id)}')" id="modal-copy-btn" class="px-3.5 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/[0.08] text-slate-300 hover:text-white font-medium text-xs font-mono tracking-wider flex items-center gap-1.5 transition">
                 <i data-lucide="copy" class="w-3.5 h-3.5 text-sky-400"></i> Copy Markdown Brief
               </button>
               ${safeUrl(entry.url) ? `
@@ -3224,9 +3224,11 @@
                 <span class="text-slate-400 text-[10px] font-mono">(${escapeHtml(s.name)})</span>
               </div>
               <div class="text-slate-400 text-[11px] mt-0.5 font-mono truncate">
-                <a href="${escapeHtml(s.url)}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline inline-flex items-center gap-1">
-                  ${escapeHtml(s.url)} <i data-lucide="external-link" class="w-3 h-3"></i>
-                </a>
+                ${safeUrl(s.url) ? `
+                  <a href="${escapeHtml(safeUrl(s.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline inline-flex items-center gap-1">
+                    ${escapeHtml(s.url)} <i data-lucide="external-link" class="w-3 h-3"></i>
+                  </a>
+                ` : `<span class="text-slate-500">${escapeHtml(s.url)}</span>`}
               </div>
             </div>
             <div class="flex items-center gap-2 flex-shrink-0">
@@ -3328,7 +3330,7 @@
       });
 
       return `
-        <div id="event-card-${ev.id}" class="glass-panel p-4 rounded-xl border border-white/[0.08] hover:border-emerald-500/30 transition space-y-3 bg-slate-900/40">
+        <div id="event-card-${escapeHtml(ev.id)}" class="glass-panel p-4 rounded-xl border border-white/[0.08] hover:border-emerald-500/30 transition space-y-3 bg-slate-900/40">
           <div class="flex items-start justify-between gap-3">
             <div class="space-y-1">
               <div class="flex items-center gap-2 flex-wrap">
@@ -3337,12 +3339,12 @@
                 </span>
                 ${ev.version_tag ? `<span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-950/60 text-emerald-300 border border-emerald-500/30">${escapeHtml(ev.version_tag)}</span>` : ''}
                 ${langBadges}
-                <span class="text-[10px] text-slate-400 font-mono">${firstSeenTime}</span>
+                <span class="text-[10px] text-slate-400 font-mono">${escapeHtml(firstSeenTime)}</span>
               </div>
               <h3 class="text-sm font-bold text-white font-mono tracking-tight">${escapeHtml(ev.title)}</h3>
             </div>
             <span class="text-[10px] font-mono text-slate-400 px-2 py-1 rounded bg-black/40 border border-white/[0.05] flex-shrink-0">
-              ${ev.documents_count} doc(s)
+              ${Number(ev.documents_count) || 0} doc(s)
             </span>
           </div>
 
@@ -3352,18 +3354,18 @@
           <!-- View Tabs -->
           <div class="pt-2 border-t border-white/[0.06] flex items-center justify-between flex-wrap gap-2">
             <div class="flex items-center gap-1.5">
-              <button onclick="showEventBrief('${ev.id}')" id="tab-brief-${ev.id}" class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-medium">
+              <button onclick="showEventBrief('${escapeHtml(ev.id)}')" id="tab-brief-${escapeHtml(ev.id)}" class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-medium">
                 Event Brief
               </button>
-              <button onclick="showEventDossier('${ev.id}')" id="tab-dossier-${ev.id}" class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-white/[0.04] text-slate-400 hover:text-white border border-white/[0.08]">
+              <button onclick="showEventDossier('${escapeHtml(ev.id)}')" id="tab-dossier-${escapeHtml(ev.id)}" class="px-2.5 py-1 rounded-md text-[11px] font-mono bg-white/[0.04] text-slate-400 hover:text-white border border-white/[0.08]">
                 Evidence Dossier
               </button>
             </div>
-            <span class="text-[10px] font-mono text-slate-400">Canonical ID: ${ev.id.slice(0, 8)}...</span>
+            <span class="text-[10px] font-mono text-slate-400">Canonical ID: ${escapeHtml(String(ev.id).slice(0, 8))}...</span>
           </div>
 
           <!-- Dynamic Panel -->
-          <div id="event-panel-${ev.id}" class="p-3 rounded-lg bg-black/40 border border-white/[0.06] text-xs font-mono text-slate-300 min-h-[40px]">
+          <div id="event-panel-${escapeHtml(ev.id)}" class="p-3 rounded-lg bg-black/40 border border-white/[0.06] text-xs font-mono text-slate-300 min-h-[40px]">
             <div class="text-slate-400 text-[11px]">Click "Event Brief" or "Evidence Dossier" to inspect details.</div>
           </div>
         </div>
@@ -3441,7 +3443,7 @@
           const leader = data.cross_lingual_parity.leader_lang === 'zh' ? 'Chinese sources' : 'English sources';
           timingLeadHtml = `
             <div class="p-2 rounded bg-emerald-950/30 border border-emerald-500/20 text-[11px] text-emerald-300 mb-2">
-              ⚡ Cross-Lingual Lead: ${leader} reported ${data.cross_lingual_parity.latency_delta_hours}h ahead of the other language.
+              ⚡ Cross-Lingual Lead: ${escapeHtml(leader)} reported ${Number(data.cross_lingual_parity.latency_delta_hours) || 0}h ahead of the other language.
             </div>
           `;
         }
@@ -3450,19 +3452,19 @@
           if (!docs || docs.length === 0) return '';
           return `
             <div class="space-y-1.5 mt-2">
-              <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">${roleLabel} (${docs.length}):</div>
+              <div class="text-[10px] font-semibold text-slate-400 uppercase tracking-wider">${escapeHtml(roleLabel)} (${Number(docs.length) || 0}):</div>
               ${docs.map(d => `
-                <div id="doc-card-${d.doc_id}" class="p-2.5 rounded bg-white/[0.02] border border-white/[0.06] text-[11px] space-y-1.5">
+                <div id="doc-card-${escapeHtml(d.doc_id)}" class="p-2.5 rounded bg-white/[0.02] border border-white/[0.06] text-[11px] space-y-1.5">
                   <div class="flex items-center justify-between text-[10px] text-slate-400">
-                    <span class="px-1.5 py-0.5 rounded ${colorCls} uppercase font-bold">${d.lang} [${d.role}]</span>
-                    <span>${new Date(d.published_at).toLocaleTimeString()}</span>
+                    <span class="px-1.5 py-0.5 rounded ${colorCls} uppercase font-bold">${escapeHtml(d.lang)} [${escapeHtml(d.role)}]</span>
+                    <span>${escapeHtml(new Date(d.published_at).toLocaleTimeString())}</span>
                   </div>
-                  <div id="doc-text-${d.doc_id}" class="text-slate-300 font-sans leading-relaxed text-xs">
+                  <div id="doc-text-${escapeHtml(d.doc_id)}" class="text-slate-300 font-sans leading-relaxed text-xs">
                     ${escapeHtml(d.snippet)}
                   </div>
                   ${d.lang !== 'en' ? `
                     <div class="pt-1">
-                      <button onclick="translateDoc('${eventId}', '${d.doc_id}')" class="text-[10px] font-mono text-emerald-400 hover:underline flex items-center gap-1">
+                      <button onclick="translateDoc('${escapeHtml(eventId)}', '${escapeHtml(d.doc_id)}')" class="text-[10px] font-mono text-emerald-400 hover:underline flex items-center gap-1">
                         <i data-lucide="languages" class="w-3 h-3"></i> Translate on-demand to English
                       </button>
                     </div>
@@ -3565,10 +3567,10 @@
             </div>
 
             <div class="flex items-center gap-2 flex-shrink-0">
-              <button onclick="toggleWatchlistRule('${r.id}', ${!r.enabled})" class="p-1.5 rounded-lg border border-white/[0.08] hover:border-white/[0.2] text-slate-400 hover:text-white text-xs font-mono transition">
+              <button onclick="toggleWatchlistRule('${escapeHtml(r.id)}', ${!r.enabled})" class="p-1.5 rounded-lg border border-white/[0.08] hover:border-white/[0.2] text-slate-400 hover:text-white text-xs font-mono transition">
                 <i data-lucide="${r.enabled ? 'pause' : 'play'}" class="w-3.5 h-3.5"></i>
               </button>
-              <button onclick="deleteWatchlistRule('${r.id}')" class="p-1.5 rounded-lg border border-white/[0.08] hover:border-rose-500/30 text-rose-400 text-xs font-mono transition">
+              <button onclick="deleteWatchlistRule('${escapeHtml(r.id)}')" class="p-1.5 rounded-lg border border-white/[0.08] hover:border-rose-500/30 text-rose-400 text-xs font-mono transition">
                 <i data-lucide="trash-2" class="w-3.5 h-3.5"></i>
               </button>
             </div>
@@ -3760,7 +3762,7 @@
                 <p class="text-xs text-slate-400 font-mono mt-1">Category: <span class="text-slate-300">${escapeHtml(s.category)}</span> • Rate: ${Number(s.rate_limit_seconds) || 60}s ${safeUrl(s.url) ? `• <a href="${escapeHtml(safeUrl(s.url))}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">Feed URL</a>` : ''}</p>
               </div>
               <label class="relative inline-flex items-center cursor-pointer ml-3 flex-shrink-0">
-                <input type="checkbox" onchange="toggleSource('${s.id}', this.checked)" class="sr-only peer" ${s.enabled ? 'checked' : ''}>
+                <input type="checkbox" onchange="toggleSource('${escapeHtml(s.id)}', this.checked)" class="sr-only peer" ${s.enabled ? 'checked' : ''}>
                 <div class="w-11 h-6 bg-slate-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-sky-500"></div>
               </label>
             </div>
@@ -4255,7 +4257,7 @@
       }
       if (statusBox) {
         statusBox.className = "p-3 rounded-xl text-xs font-mono bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 flex items-center gap-2";
-        statusBox.innerHTML = `<span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span> Processing manual cleanup for ${targetLabel}${catLabel}...`;
+        statusBox.innerHTML = `<span class="w-2 h-2 rounded-full bg-cyan-400 animate-pulse"></span> Processing manual cleanup for ${escapeHtml(targetLabel)}${escapeHtml(catLabel)}...`;
         statusBox.classList.remove('hidden');
       }
       if (typeof lucide !== 'undefined') lucide.createIcons();
@@ -5017,7 +5019,7 @@
         body.innerHTML = `
           <div class="p-6 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 space-y-2">
             <div class="font-bold flex items-center gap-2"><i data-lucide="alert-triangle"></i> Failed to compile technical dossier</div>
-            <p class="text-xs text-rose-200 font-mono">Could not retrieve deep analysis dossier for entry ${id}. Please check connection and try again.</p>
+            <p class="text-xs text-rose-200 font-mono">Could not retrieve deep analysis dossier for entry ${escapeHtml(id)}. Please check connection and try again.</p>
           </div>
         `;
         lucide.createIcons();
@@ -5963,20 +5965,21 @@
           let strokeColor = '#94a3b8'; // slate
           let labelText = 'STEADY';
 
+          const zNum = Number(item.z_score) || 0;
           if (item.momentum_label === 'surging') {
             badgeCls = 'bg-amber-500/15 text-amber-300 border-amber-500/30';
             strokeColor = '#f59e0b'; // amber
-            labelText = `+${item.z_score}σ SURGING`;
+            labelText = `+${zNum}σ SURGING`;
           } else if (item.momentum_label === 'rising') {
             badgeCls = 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
             strokeColor = '#10b981'; // emerald
-            labelText = `+${item.z_score}σ RISING`;
+            labelText = `+${zNum}σ RISING`;
           } else if (item.momentum_label === 'cooling') {
             badgeCls = 'bg-sky-500/15 text-sky-300 border-sky-500/30';
             strokeColor = '#38bdf8'; // sky
-            labelText = `${item.z_score}σ COOLING`;
+            labelText = `${zNum}σ COOLING`;
           } else {
-            labelText = `${item.z_score > 0 ? '+' : ''}${item.z_score}σ STEADY`;
+            labelText = `${zNum > 0 ? '+' : ''}${zNum}σ STEADY`;
           }
 
           const sparklineHtml = renderSparklineSvg(item.sparkline_14d, strokeColor);
@@ -5988,14 +5991,14 @@
                   <span class="font-semibold text-xs text-slate-100 truncate">${escapeHtml(item.display_name || item.entity_name)}</span>
                   <span class="text-[9px] font-mono uppercase text-slate-400 px-1.5 py-0.2 rounded bg-white/[0.04] border border-white/[0.08]">${escapeHtml(item.entity_type)}</span>
                 </div>
-                <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${badgeCls} whitespace-nowrap">${labelText}</span>
+                <span class="text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${badgeCls} whitespace-nowrap">${escapeHtml(labelText)}</span>
               </div>
 
               <div class="flex items-center justify-between gap-3 pt-1 border-t border-white/[0.04]">
                 <div class="flex items-center gap-3 text-[10px] font-mono text-slate-400">
-                  <div><span class="text-slate-500">3D:</span> <span class="font-bold text-slate-200">${item.count_3d}</span></div>
-                  <div><span class="text-slate-500">28D:</span> <span class="text-slate-300">${item.count_28d}</span></div>
-                  <div><span class="text-slate-500">μ:</span> <span class="text-slate-300">${item.mean_daily_28d}/d</span></div>
+                  <div><span class="text-slate-500">3D:</span> <span class="font-bold text-slate-200">${Number(item.count_3d) || 0}</span></div>
+                  <div><span class="text-slate-500">28D:</span> <span class="text-slate-300">${Number(item.count_28d) || 0}</span></div>
+                  <div><span class="text-slate-500">μ:</span> <span class="text-slate-300">${Number(item.mean_daily_28d) || 0}/d</span></div>
                 </div>
                 <div class="flex-shrink-0" title="14-day trajectory sparkline">
                   ${sparklineHtml}
