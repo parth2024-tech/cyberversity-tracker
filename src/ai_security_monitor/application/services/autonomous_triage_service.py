@@ -13,7 +13,7 @@ from uuid import UUID
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.logging import get_logger
 from ai_security_monitor.domain.entities import Analysis, AnalysisModel, Entry
-from ai_security_monitor.domain.repositories import EntryFilters
+from ai_security_monitor.domain.repositories import EntryFilters, PaginationParams
 from ai_security_monitor.infrastructure.analyzers.llm_analyzer import LLMAnalyzer
 from ai_security_monitor.infrastructure.database.unit_of_work import (
     SqlAlchemyUnitOfWork,
@@ -367,25 +367,36 @@ class AutonomousTriageService:
 
     async def backfill_high_priority(self, limit: int = 25) -> int:
         """Find unanalyzed or highest-velocity un-triaged entries in DB and enqueue them with priority ranking."""
+        fetch_cap = min(max(limit * 4, 60), 200)
+        page = PaginationParams(limit=fetch_cap)
         async with self._uow_factory() as uow:
             # First priority: entries that have no analysis record at all
             filters_unanalyzed = EntryFilters(unanalyzed_only=True)
-            entries = await uow.entries.list(filters=filters_unanalyzed)
+            entries = await uow.entries.list(
+                filters=filters_unanalyzed, pagination=page
+            )
             # Second priority: high-velocity items triaged only by heuristic
             if len(entries) < limit:
                 filters_velocity = EntryFilters(high_velocity_only=True)
-                velocity_entries = await uow.entries.list(filters=filters_velocity)
+                velocity_entries = await uow.entries.list(
+                    filters=filters_velocity, pagination=page
+                )
                 seen_ids = {e.id for e in entries}
                 for ve in velocity_entries:
                     if ve.id not in seen_ids:
                         entries.append(ve)
                         seen_ids.add(ve.id)
 
-        # Sort so frontier models & trending repos lead the backfill
-        entries.sort(key=lambda e: self.calculate_priority(e))
+        # Score and sort off the event loop so FastEmbed/ONNX inference never blocks HTTP/WS
+        def _score_and_sort() -> list[tuple[int, Entry]]:
+            scored = [(self.calculate_priority(e), e) for e in entries]
+            scored.sort(key=lambda pair: pair[0])
+            return scored
+
+        scored_entries = await asyncio.to_thread(_score_and_sort)
 
         enqueued_count = 0
-        for entry in entries:
+        for p, entry in scored_entries:
             # If already triaged by real LLM, skip
             if entry.analysis and entry.analysis.model != AnalysisModel.HEURISTIC:
                 continue
@@ -401,7 +412,6 @@ class AutonomousTriageService:
                 )
                 continue
 
-            p = self.calculate_priority(entry)
             if await self.enqueue(entry.id, priority=p):
                 enqueued_count += 1
                 if enqueued_count >= limit:
