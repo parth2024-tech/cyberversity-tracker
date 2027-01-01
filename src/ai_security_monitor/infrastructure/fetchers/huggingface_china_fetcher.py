@@ -80,7 +80,8 @@ class HuggingFaceChinaFetcher(BaseFetcher):
         async with httpx.AsyncClient(
             timeout=self.timeout or 25.0,
             headers=headers,
-            follow_redirects=True,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             for author in authors:
                 target_author = author
@@ -98,6 +99,17 @@ class HuggingFaceChinaFetcher(BaseFetcher):
                 }
                 try:
                     resp = await client.get(self.BASE_URL, params=params)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        from ai_security_monitor.core.safe_http import (
+                            follow_redirect_safe,
+                        )
+
+                        resp = await follow_redirect_safe(
+                            resp,
+                            self.BASE_URL,
+                            headers=headers,
+                            timeout=self.timeout or 25.0,
+                        )  # type: ignore[assignment]
                     items = resp.json() if resp.status_code == 200 else []
 
                     # Fallback guard: if original author returned empty/404, check known renames
@@ -110,6 +122,17 @@ class HuggingFaceChinaFetcher(BaseFetcher):
                         )
                         params["author"] = target_author
                         resp = await client.get(self.BASE_URL, params=params)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        from ai_security_monitor.core.safe_http import (
+                            follow_redirect_safe,
+                        )
+
+                        resp = await follow_redirect_safe(
+                            resp,
+                            self.BASE_URL,
+                            headers=headers,
+                            timeout=self.timeout or 25.0,
+                        )  # type: ignore[assignment]
                         items = resp.json() if resp.status_code == 200 else []
 
                     if isinstance(items, list):

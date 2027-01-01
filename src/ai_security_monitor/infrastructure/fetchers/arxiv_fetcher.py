@@ -97,9 +97,16 @@ class ArxivFetcher(BaseFetcher):
                         "https://github.com/your-org/ai-security-monitor)"
                     )
                 },
-                follow_redirects=True,
+                follow_redirects=False,
+                trust_env=False,
             ) as client:
                 response = await client.get(url, params=params)
+                if response.status_code in (301, 302, 303, 307, 308):
+                    from ai_security_monitor.core.safe_http import follow_redirect_safe
+
+                    response = await follow_redirect_safe(
+                        response, url, timeout=15.0
+                    )  # type: ignore[assignment]
                 if response.status_code == 200 and len(response.content) > 100:
                     feed = feedparser.parse(response.content)
                     if feed.entries:
@@ -146,9 +153,18 @@ class ArxivFetcher(BaseFetcher):
 
         try:
             async with httpx.AsyncClient(
-                timeout=12.0, headers=headers, follow_redirects=True
+                timeout=12.0,
+                headers=headers,
+                follow_redirects=False,
+                trust_env=False,
             ) as client:
                 res = await client.get(rss_url)
+                if res.status_code in (301, 302, 303, 307, 308):
+                    from ai_security_monitor.core.safe_http import follow_redirect_safe
+
+                    res = await follow_redirect_safe(
+                        res, rss_url, headers=headers, timeout=12.0
+                    )  # type: ignore[assignment]
                 if res.status_code == 200:
                     feed = feedparser.parse(res.content)
                     if feed.entries:

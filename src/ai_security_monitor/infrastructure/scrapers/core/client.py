@@ -11,6 +11,18 @@ from typing import Any
 import httpx
 
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import (
+    MAX_REDIRECTS,
+    MAX_WIRE_BYTES,
+    UnsafeRedirectError,
+    build_curl_resolve_entry,
+    resolve_and_pin_ip,
+    safe_get,
+    validate_and_normalize_url,
+)
+from ai_security_monitor.infrastructure.fetchers.curl_cffi_pool import (
+    CurlCffiSessionPool,
+)
 from ai_security_monitor.infrastructure.scrapers.config.headers import (
     get_rotating_headers,
 )
@@ -72,7 +84,8 @@ class ResilientScraperClient:
         self._client = httpx.AsyncClient(
             http2=supports_http2,
             timeout=self.timeout,
-            follow_redirects=True,
+            follow_redirects=False,
+            trust_env=False,
             limits=limits,
         )
         return self
@@ -100,7 +113,44 @@ class ResilientScraperClient:
         params: dict[str, Any] | None = None,
         json_body: dict[str, Any] | None = None,
     ) -> httpx.Response | None:
-        """Attempt request using curl_cffi Chrome TLS/JA3 impersonation if installed."""
+        """Attempt request using IP-pinned curl_cffi Chrome TLS/JA3 impersonation if installed."""
+        norm = validate_and_normalize_url(url)
+        pinned_ip = await resolve_and_pin_ip(norm.host, norm.port)
+
+        # Prefer the hardened CurlCffiSessionPool for plain GET requests when curl_cffi.const is available
+        if (
+            method.upper() == "GET"
+            and not cookies
+            and not params
+            and json_body is None
+        ):
+            try:
+                from curl_cffi.const import (  # type: ignore[import-untyped]
+                    CurlOpt as _CheckCurlOpt,  # noqa: F401
+                )
+
+                has_curl_const = True
+            except Exception:
+                has_curl_const = False
+
+            if has_curl_const:
+                try:
+                    pool_resp = await CurlCffiSessionPool.get_instance().get(
+                        norm.canonical_url,
+                        timeout=self.timeout,
+                        headers=headers,
+                    )
+                    req = httpx.Request("GET", pool_resp.url, headers=headers)
+                    return httpx.Response(
+                        status_code=pool_resp.status_code,
+                        headers=pool_resp.headers,
+                        content=pool_resp.content,
+                        request=req,
+                    )
+                except Exception as e:
+                    logger.warning(f"curl_cffi pool attempt error for {url}: {e}")
+                    return None
+
         try:
             from curl_cffi.requests import AsyncSession  # type: ignore[import-untyped]
         except (ImportError, Exception):
@@ -110,14 +160,33 @@ class ResilientScraperClient:
             logger.info(
                 f"Retrying request with curl_cffi Chrome TLS impersonation: {url}"
             )
-            async with AsyncSession(
-                impersonate="chrome131",
-                trust_env=False,
-                proxy="",
-            ) as s:
+            curl_opts: dict[Any, Any] = {}
+            try:
+                from curl_cffi.const import CurlOpt  # type: ignore[import-untyped]
+
+                curl_opts = {
+                    CurlOpt.PROXY: "",
+                    CurlOpt.NOPROXY: "",
+                    CurlOpt.FOLLOWLOCATION: 0,
+                    CurlOpt.MAXFILESIZE_LARGE: MAX_WIRE_BYTES,
+                }
+                if not norm.is_ip_literal:
+                    curl_opts[CurlOpt.RESOLVE] = [
+                        build_curl_resolve_entry(norm, pinned_ip)
+                    ]
+            except Exception:
+                curl_opts = {}
+            session_kwargs: dict[str, Any] = {
+                "impersonate": "chrome131",
+                "trust_env": False,
+                "proxy": "",
+            }
+            if curl_opts:
+                session_kwargs["curl_options"] = curl_opts
+            async with AsyncSession(**session_kwargs) as s:
                 curl_resp = await s.request(
                     method=method.upper(),
-                    url=url,
+                    url=norm.canonical_url,
                     headers=headers,
                     cookies=cookies,
                     params=params,
@@ -127,18 +196,88 @@ class ResilientScraperClient:
                 )
                 req = httpx.Request(
                     method=method.upper(),
-                    url=url,
+                    url=norm.canonical_url,
                     headers=headers,
                 )
                 return httpx.Response(
                     status_code=curl_resp.status_code,
                     headers=dict(curl_resp.headers),
-                    content=curl_resp.content,
+                    content=curl_resp.content[:MAX_WIRE_BYTES],
                     request=req,
                 )
         except Exception as e:
             logger.warning(f"curl_cffi TLS impersonation attempt error for {url}: {e}")
             return None
+
+    async def _send_validated(
+        self,
+        client: httpx.AsyncClient,
+        method: str,
+        url: str,
+        *,
+        headers: dict[str, str],
+        cookies: dict[str, str],
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+    ) -> httpx.Response:
+        """Send request with per-hop URL + DNS IP validation and manual redirects."""
+        current_url = url
+        for hop in range(MAX_REDIRECTS + 1):
+            norm = validate_and_normalize_url(current_url)
+            await resolve_and_pin_ip(norm.host, norm.port)
+            # Delegate simple GET on default httpx transport to IP-pinned safe_get
+            # only when no custom cookies/params/json are supplied.
+            if (
+                method.upper() == "GET"
+                and not cookies
+                and not params
+                and json_body is None
+                and hop == 0
+                and client is self._client
+                and isinstance(
+                    getattr(client, "_transport", None), httpx.AsyncHTTPTransport
+                )
+            ):
+                safe_resp = await safe_get(
+                    current_url,
+                    headers=headers,
+                    timeout=self.timeout,
+                    client=client,
+                )
+                req = httpx.Request("GET", str(safe_resp.url), headers=headers)
+                return httpx.Response(
+                    status_code=safe_resp.status_code,
+                    headers=dict(safe_resp.headers),
+                    content=safe_resp.content,
+                    request=req,
+                )
+
+            resp = await client.request(
+                method=method,
+                url=norm.canonical_url,
+                headers=headers,
+                cookies=cookies,
+                params=params if hop == 0 else None,
+                json=json_body if hop == 0 else None,
+                follow_redirects=False,
+            )
+            if resp.status_code in (301, 302, 303, 307, 308):
+                location = resp.headers.get("location")
+                if not location:
+                    raise UnsafeRedirectError(
+                        f"Redirect {resp.status_code} missing Location header"
+                    )
+                if hop >= MAX_REDIRECTS:
+                    raise UnsafeRedirectError(
+                        f"Exceeded maximum redirect hops ({MAX_REDIRECTS})"
+                    )
+                next_url = urllib.parse.urljoin(norm.canonical_url, location.strip())
+                next_norm = validate_and_normalize_url(next_url)
+                await resolve_and_pin_ip(next_norm.host, next_norm.port)
+                current_url = next_norm.canonical_url
+                continue
+            return resp
+        raise UnsafeRedirectError(f"Exceeded maximum redirect hops ({MAX_REDIRECTS})")
 
     async def request(
         self,
@@ -164,13 +303,14 @@ class ResilientScraperClient:
         for attempt in range(max_retries):
             await self.rate_limiter.throttle_domain(domain)
             try:
-                resp = await client.request(
-                    method=method,
-                    url=url,
+                resp = await self._send_validated(
+                    client,
+                    method,
+                    url,
                     headers=req_headers,
                     cookies=req_cookies,
                     params=params,
-                    json=json_body,
+                    json_body=json_body,
                 )
                 last_resp = resp
 

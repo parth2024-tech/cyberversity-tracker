@@ -89,7 +89,8 @@ class RedditFetcher(BaseFetcher):
         async with httpx.AsyncClient(
             timeout=self.timeout,
             headers=REDDIT_HEADERS,
-            follow_redirects=True,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             for sub in subreddits:
                 sub_posts: list[dict[str, Any]] = []
@@ -101,6 +102,14 @@ class RedditFetcher(BaseFetcher):
                         "raw_json": "1",
                     }
                     resp = await client.get(url, params=params)
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        from ai_security_monitor.core.safe_http import (
+                            follow_redirect_safe,
+                        )
+
+                        resp = await follow_redirect_safe(
+                            resp, url, headers=REDDIT_HEADERS, timeout=self.timeout
+                        )  # type: ignore[assignment]
                     if resp.status_code == 200:
                         data = resp.json()
                         extracted_posts = (

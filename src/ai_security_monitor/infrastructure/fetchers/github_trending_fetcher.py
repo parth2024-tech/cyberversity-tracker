@@ -410,7 +410,10 @@ class GitHubTrendingFetcher(BaseFetcher):
             scrape_params["spoken_language_code"] = "en"
 
         async with httpx.AsyncClient(
-            timeout=self.timeout or 25.0, headers=headers, follow_redirects=True
+            timeout=self.timeout or 25.0,
+            headers=headers,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             for url in target_urls:
                 try:
@@ -592,7 +595,10 @@ class GitHubTrendingFetcher(BaseFetcher):
         }
 
         async with httpx.AsyncClient(
-            timeout=self.timeout or 25.0, headers=headers
+            timeout=self.timeout or 25.0,
+            headers=headers,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             response = await client.get(url, params=params)
             if response.status_code != 200:

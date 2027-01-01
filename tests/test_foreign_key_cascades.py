@@ -263,8 +263,8 @@ async def test_cleanup_migration_deletes_orphans(tmp_path):
     assert cur.fetchone()[0] == 1
     con.close()
 
-    # Downgrade 1 revision and re-upgrade to run the cleanup
-    await asyncio.to_thread(command.downgrade, alembic_cfg, "-1")
+    # Downgrade past a1b2c3d4e5f6 and re-upgrade to head to run the cleanup migration
+    await asyncio.to_thread(command.downgrade, alembic_cfg, "f1a2b3c4d5e6")
     await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
 
     con = sqlite3.connect(str(db_file))

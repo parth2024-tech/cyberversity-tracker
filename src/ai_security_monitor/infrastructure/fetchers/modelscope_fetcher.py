@@ -83,7 +83,8 @@ class ModelScopeFetcher(BaseFetcher):
         async with httpx.AsyncClient(
             timeout=self.timeout or 25.0,
             headers=headers,
-            follow_redirects=True,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             resp = await client.get(self.BASE_URL, params=params)
             resp.raise_for_status()

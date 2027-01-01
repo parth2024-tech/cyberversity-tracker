@@ -24,6 +24,7 @@ from ai_security_monitor.presentation.api.routers.stats import stats_router
 from ai_security_monitor.presentation.api.routers.telegram import telegram_router
 from ai_security_monitor.presentation.api.routers.translation import translation_router
 from ai_security_monitor.presentation.api.routers.triage import triage_router
+from ai_security_monitor.presentation.api.routers.trust import trust_router
 from ai_security_monitor.presentation.api.routers.vault import vault_router
 from ai_security_monitor.presentation.api.routers.watchlist import watchlist_router
 
@@ -50,4 +51,5 @@ __all__ = [
     "parity_router",
     "events_router",
     "reels_router",
+    "trust_router",
 ]

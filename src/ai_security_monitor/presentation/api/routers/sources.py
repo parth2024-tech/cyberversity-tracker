@@ -25,6 +25,10 @@ class SourceToggleRequest(BaseModel):
     enabled: bool
 
 
+class SourceTrustOverrideRequest(BaseModel):
+    trust_override: str | None = None
+
+
 class SourceCreateRequest(BaseModel):
     name: str
     url: str
@@ -211,4 +215,78 @@ async def delete_source(
         "status": "success",
         "deleted_id": source_id,
         "message": "Source successfully deleted",
+    }
+
+
+@sources_router.post("/{source_id}/quarantine/release")
+@limiter.limit("30/minute")
+async def release_source_quarantine(
+    request: Request,
+    source_id: str,
+    _admin: bool = Depends(require_admin_auth),
+):
+    """One-click operator release clearing quarantine state and failure counters."""
+    try:
+        s_uuid = UUID(source_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid source UUID")
+
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
+        source = await uow.sources.get(s_uuid)
+        if not source:
+            raise HTTPException(status_code=404, detail="Source not found")
+
+        source.is_quarantined = False
+        source.consecutive_failures = 0
+        source.quarantined_at = None
+        source.quarantine_reason = None
+        await uow.sources.update(source)
+        await uow.commit()
+
+    response_cache.invalidate_prefix("sources_")
+    return {
+        "status": "success",
+        "source_id": str(source.id),
+        "is_quarantined": False,
+        "consecutive_failures": 0,
+    }
+
+
+@sources_router.post("/{source_id}/trust-override")
+@limiter.limit("30/minute")
+async def set_source_trust_override(
+    request: Request,
+    source_id: str,
+    req: SourceTrustOverrideRequest,
+    _admin: bool = Depends(require_admin_auth),
+):
+    """Set or clear operator trust override ('allowlist' | 'force_quarantine' | null)."""
+    override_val = req.trust_override
+    if override_val is not None:
+        override_val = override_val.strip().lower()
+        if override_val not in ("allowlist", "force_quarantine"):
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid trust_override. Allowed: 'allowlist', 'force_quarantine', or null",
+            )
+
+    try:
+        s_uuid = UUID(source_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid source UUID")
+
+    async with SqlAlchemyUnitOfWork(write=True) as uow:
+        source = await uow.sources.get(s_uuid)
+        if not source:
+            raise HTTPException(status_code=404, detail="Source not found")
+
+        source.trust_override = override_val
+        await uow.sources.update(source)
+        await uow.commit()
+
+    response_cache.invalidate_prefix("sources_")
+    return {
+        "status": "success",
+        "source_id": str(source.id),
+        "trust_override": source.trust_override,
     }

@@ -51,9 +51,16 @@ class HuggingFaceTrendingFetcher(BaseFetcher):
         async with httpx.AsyncClient(
             timeout=self.timeout or 25.0,
             headers=headers,
-            follow_redirects=True,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             resp = await client.get(self.BASE_URL, params=params)
+            if resp.status_code in (301, 302, 303, 307, 308):
+                from ai_security_monitor.core.safe_http import follow_redirect_safe
+
+                resp = await follow_redirect_safe(
+                    resp, self.BASE_URL, headers=headers, timeout=self.timeout or 25.0
+                )  # type: ignore[assignment]
             resp.raise_for_status()
             data = resp.json()
 

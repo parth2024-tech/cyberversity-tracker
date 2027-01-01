@@ -57,7 +57,10 @@ class HackerNewsFetcher(BaseFetcher):
         entries: list[dict] = []
 
         async with httpx.AsyncClient(
-            timeout=self.timeout, headers=headers, follow_redirects=True
+            timeout=self.timeout,
+            headers=headers,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             for kw in keywords[:8]:
                 try:

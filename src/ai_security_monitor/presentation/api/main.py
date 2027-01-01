@@ -48,6 +48,7 @@ from ai_security_monitor.presentation.api.routers import (
     telegram_router,
     translation_router,
     triage_router,
+    trust_router,
     vault_router,
     watchlist_router,
 )
@@ -344,6 +345,9 @@ def create_app() -> FastAPI:
         )
         app.include_router(
             reels_router, prefix=api_prefix, tags=["Reels Deck"]
+        )
+        app.include_router(
+            trust_router, prefix=api_prefix, tags=["Shadow Trust Telemetry"]
         )
 
     # Top-level syndication feed route for standard RSS reader auto-discovery

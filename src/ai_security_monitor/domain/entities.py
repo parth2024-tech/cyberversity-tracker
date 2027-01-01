@@ -102,6 +102,8 @@ class Source(Entity):
     consecutive_failures: int = 0
     quarantined_at: datetime | None = None
     quarantine_reason: str | None = None
+    trust_tier: int = 2
+    trust_override: str | None = None
     expected_cadence_days: int = 7
 
 
@@ -116,6 +118,7 @@ class Entry(Entity):
     summary: str = ""
     published_at: datetime
     fetched_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    first_seen_at: datetime | None = None
     category: Category
     tags: list[str] = field(default_factory=list)
     metadata: dict = field(default_factory=dict)
@@ -139,6 +142,13 @@ class Entry(Entity):
             and self.fetched_at.tzinfo is not None
         ):
             self.fetched_at = self.fetched_at.replace(tzinfo=None)
+        if self.first_seen_at is None:
+            self.first_seen_at = self.fetched_at
+        elif (
+            hasattr(self.first_seen_at, "tzinfo")
+            and self.first_seen_at.tzinfo is not None
+        ):
+            self.first_seen_at = self.first_seen_at.replace(tzinfo=None)
 
 
 @dataclass(kw_only=True)

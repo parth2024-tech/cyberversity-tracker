@@ -714,3 +714,20 @@ async def safe_get(
         raise RequestDeadlineError(
             f"Outbound request exceeded {effective_timeout}s deadline for {initial_norm.host}"
         ) from exc
+
+
+async def follow_redirect_safe(
+    resp: httpx.Response,
+    base_url: str,
+    *,
+    headers: Mapping[str, str] | None = None,
+    timeout: float = DEFAULT_TIMEOUT_SECONDS,
+) -> httpx.Response | SafeHTTPResponse:
+    """If `resp` is a 3xx redirect with a Location header, follow it via IP-pinned `safe_get`."""
+    if resp.status_code not in _REDIRECT_STATUS_CODES:
+        return resp
+    location = resp.headers.get("location")
+    if not location:
+        return resp
+    next_url = urljoin(base_url, location.strip())
+    return await safe_get(next_url, headers=headers, timeout=timeout)

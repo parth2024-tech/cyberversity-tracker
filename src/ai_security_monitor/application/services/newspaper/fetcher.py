@@ -7,14 +7,15 @@ AWS Machine Learning Blog, and MarkTechPost.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import feedparser
-import httpx
 from dateutil import parser as dt_parser
 
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import safe_get
 from ai_security_monitor.domain.entities import Analysis, Category, Entry
 from ai_security_monitor.domain.value_objects import ContentHash
 
@@ -26,6 +27,8 @@ class NewspaperLiveFetcher:
 
     async def fetch_live_intelligence(self) -> list[Entry]:
         """Autonomously fetch live cutting-edge AI entries from arXiv, Hugging Face, and leading AI feeds."""
+        import json
+
         live_entries: list[Entry] = []
         now = datetime.now(UTC)
         cutoff_14d = now - timedelta(days=14)
@@ -33,16 +36,16 @@ class NewspaperLiveFetcher:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AIResearchBot/3.0"
         }
 
-        async with httpx.AsyncClient(
-            timeout=10.0, headers=headers, follow_redirects=True
-        ) as client:
+        if True:
             # 1. arXiv cs.AI & cs.LG API
             try:
-                r = await client.get(
-                    "https://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.LG+OR+cat:cs.CL&sortBy=submittedDate&sortOrder=descending&max_results=30"
+                r = await safe_get(
+                    "https://export.arxiv.org/api/query?search_query=cat:cs.AI+OR+cat:cs.LG+OR+cat:cs.CL&sortBy=submittedDate&sortOrder=descending&max_results=30",
+                    headers=headers,
+                    timeout=10.0,
                 )
                 if r.status_code == 200:
-                    feed = feedparser.parse(r.content)
+                    feed = await asyncio.to_thread(feedparser.parse, r.content)
                     for item in feed.entries:
                         t = getattr(item, "title", "").replace("\n", " ").strip()
                         u = getattr(item, "link", "")
@@ -78,11 +81,13 @@ class NewspaperLiveFetcher:
 
             # 2. Hugging Face Trending Foundation Models
             try:
-                r = await client.get(
-                    "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=30"
+                r = await safe_get(
+                    "https://huggingface.co/api/models?sort=trendingScore&direction=-1&limit=30",
+                    headers=headers,
+                    timeout=10.0,
                 )
                 if r.status_code == 200:
-                    for m in r.json():
+                    for m in json.loads(r.content):
                         m_id = m.get("id", "")
                         likes = m.get("likes", 0)
                         now = datetime.now(UTC)
@@ -119,11 +124,13 @@ class NewspaperLiveFetcher:
 
             # 3. AWS Machine Learning Blog RSS
             try:
-                r = await client.get(
-                    "https://aws.amazon.com/blogs/machine-learning/feed/"
+                r = await safe_get(
+                    "https://aws.amazon.com/blogs/machine-learning/feed/",
+                    headers=headers,
+                    timeout=10.0,
                 )
                 if r.status_code == 200:
-                    feed = feedparser.parse(r.content)
+                    feed = await asyncio.to_thread(feedparser.parse, r.content)
                     for item in feed.entries[:15]:
                         pub_dt = now
                         parsed_dt = False
@@ -182,9 +189,13 @@ class NewspaperLiveFetcher:
 
             # 4. MarkTechPost AI Engineering News RSS
             try:
-                r = await client.get("https://www.marktechpost.com/feed/")
+                r = await safe_get(
+                    "https://www.marktechpost.com/feed/",
+                    headers=headers,
+                    timeout=10.0,
+                )
                 if r.status_code == 200:
-                    feed = feedparser.parse(r.content)
+                    feed = await asyncio.to_thread(feedparser.parse, r.content)
                     for item in feed.entries[:15]:
                         pub_dt = now
                         parsed_dt = False

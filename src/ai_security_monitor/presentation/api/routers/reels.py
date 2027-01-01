@@ -13,6 +13,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from ai_security_monitor.application.services.vault_feedback_service import (
     vault_feedback_service,
@@ -20,6 +21,9 @@ from ai_security_monitor.application.services.vault_feedback_service import (
 from ai_security_monitor.core.auth import require_admin_auth
 from ai_security_monitor.core.logging import get_logger
 from ai_security_monitor.infrastructure.cache import response_cache
+from ai_security_monitor.infrastructure.database.models import (
+    IngestionTrustAuditModel,
+)
 from ai_security_monitor.infrastructure.database.unit_of_work import (
     SqlAlchemyUnitOfWork,
 )
@@ -94,6 +98,8 @@ class ReelCard(BaseModel):
     heat_score: float = 0.0
     heat_badge: str | None = None
     tech_focus: str | None = None
+    trust_status: str | None = None
+    corroboration_status: str | None = None
 
 
 class ReelsFeedResponse(BaseModel):
@@ -367,6 +373,9 @@ def _format_reel_card(entry: dict[str, Any]) -> ReelCard:
         heat_score=float(entry.get("heat_score", 0.0)),
         heat_badge=entry.get("heat_badge"),
         tech_focus=analysis.get("tech_focus") if analysis else None,
+        trust_status=meta.get("trust_status") or entry.get("trust_status"),
+        corroboration_status=meta.get("corroboration_status")
+        or entry.get("corroboration_status"),
     )
 
 
@@ -554,6 +563,37 @@ async def get_reels_feed(
 
         next_cursor = cursor + scanned_count
         has_more = next_cursor < total and scanned_count > 0
+
+    # Prevent clients from following next_cursor past the cursor upper bound (422)
+    if next_cursor is not None and next_cursor > 500:
+        has_more = False
+        next_cursor = None
+
+    # Enrich page cards from ingestion_trust_audit in ONE batched query (zero N+1)
+    if cards:
+        page_ids = [c.id for c in cards if c.id]
+        try:
+            async with SqlAlchemyUnitOfWork() as uow:
+                audit_rows = (
+                    await uow.session.execute(
+                        select(
+                            IngestionTrustAuditModel.entry_id,
+                            IngestionTrustAuditModel.shadow_action,
+                            IngestionTrustAuditModel.corroboration_status,
+                        ).where(IngestionTrustAuditModel.entry_id.in_(page_ids))
+                    )
+                ).all()
+            audit_map = {
+                str(eid): (str(action), str(corrob))
+                for eid, action, corrob in audit_rows
+            }
+            for c in cards:
+                hit = audit_map.get(c.id)
+                if hit is not None:
+                    c.trust_status = hit[0]
+                    c.corroboration_status = hit[1]
+        except Exception as exc:
+            logger.debug(f"Batched trust audit enrichment skipped: {exc}")
 
     return ReelsFeedResponse(
         items=cards,

@@ -54,6 +54,10 @@ class SourceModel(Base):
     consecutive_failures: Mapped[int] = mapped_column(Integer, default=0)
     quarantined_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     quarantine_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    trust_tier: Mapped[int] = mapped_column(
+        Integer, default=2, server_default="2", nullable=False
+    )
+    trust_override: Mapped[str | None] = mapped_column(String(32), nullable=True)
     last_fetched_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
     last_entries_new: Mapped[int] = mapped_column(Integer, default=0)
@@ -99,6 +103,12 @@ class EntryModel(Base):
     published_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     fetched_at: Mapped[datetime] = mapped_column(
         DateTime, default=lambda: datetime.now(UTC), index=True
+    )
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime,
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+        index=True,
     )
     category: Mapped[str] = mapped_column(String(50), nullable=False, index=True)
     tags: Mapped[list[str]] = mapped_column(JSON, default=list)
@@ -824,3 +834,57 @@ class ClaimModel(Base):
     )
 
     __table_args__ = (Index("ix_claims_event_field", "event_id", "field"),)
+
+
+class IngestionTrustAuditModel(Base):
+    """Shadow-mode anti-spam and corroboration telemetry per entry (unique on entry_id)."""
+
+    __tablename__ = "ingestion_trust_audit"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=generate_uuid)
+    entry_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("entries.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    source_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("sources.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    url_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    shadow_spam_score: Mapped[float] = mapped_column(
+        Float, default=0.0, server_default="0.0", nullable=False
+    )
+    feature_vector_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    corroboration_status: Mapped[str] = mapped_column(
+        String(40),
+        default="single_source_unverified",
+        server_default="single_source_unverified",
+        nullable=False,
+        index=True,
+    )
+    independent_publisher_count: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
+    shadow_action: Mapped[str] = mapped_column(
+        String(30),
+        default="pass",
+        server_default="pass",
+        nullable=False,
+        index=True,
+    )
+    operator_label: Mapped[str | None] = mapped_column(
+        String(30), nullable=True, index=True
+    )
+    evaluated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(UTC), nullable=False
+    )
+    reevaluated_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("entry_id", name="uq_ingestion_trust_audit_entry_id"),
+    )

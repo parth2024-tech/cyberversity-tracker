@@ -369,6 +369,25 @@ class ExportSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="EXPORT_")
 
 
+class TrustSettings(BaseSettings):
+    """Phase 3 shadow-mode anti-spam and corroboration telemetry settings."""
+
+    trust_enforcement_enabled: bool = Field(
+        default=False,
+        description="Kill switch: when False, trust evaluations are strictly shadow-mode (zero drops/auto-quarantine).",
+    )
+    shadow_flag_threshold: float = Field(
+        default=0.75,
+        description="Score threshold above which an entry is tagged would_drop in shadow telemetry.",
+    )
+    shadow_review_threshold: float = Field(
+        default=0.45,
+        description="Score threshold above which an entry is tagged would_review in shadow telemetry.",
+    )
+
+    model_config = SettingsConfigDict(env_prefix="TRUST_")
+
+
 class Settings(BaseSettings):
     """Main application settings."""
 
@@ -391,6 +410,7 @@ class Settings(BaseSettings):
     delivery: DeliverySettings = Field(default_factory=DeliverySettings)
     backup: BackupSettings = Field(default_factory=BackupSettings)
     export: ExportSettings = Field(default_factory=ExportSettings)
+    trust: TrustSettings = Field(default_factory=TrustSettings)
 
     model_config = SettingsConfigDict(
         env_file=".env",

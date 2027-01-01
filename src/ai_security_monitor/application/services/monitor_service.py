@@ -69,7 +69,9 @@ async def send_source_failure_alert(
         )
         import httpx
 
-        async with httpx.AsyncClient(timeout=10.0) as client:
+        async with httpx.AsyncClient(
+            timeout=10.0, trust_env=False, follow_redirects=False
+        ) as client:
             resp = await client.post(
                 f"https://api.telegram.org/bot{tg_token}/sendMessage",
                 json={
@@ -375,20 +377,28 @@ class MonitorService:
             ]
 
             # Ingestion Freshness Guard: Skip historical archive dumps from feeds (> max_ingest_age_days, max 14d)
+            from ai_security_monitor.application.services.ingestion_trust_service import (
+                effective_published_at as compute_effective_published_at,
+            )
+            from ai_security_monitor.application.services.ingestion_trust_service import (
+                ingestion_trust_service,
+            )
+
             max_age_days = getattr(settings.database, "max_ingest_age_days", 14)
             if max_age_days and max_age_days > 0:
                 cutoff_ingest = datetime.now(UTC) - timedelta(days=max_age_days)
                 fresh_entries = []
                 for e in new_raw_entries:
-                    pub_at = e.published_at
-                    if pub_at is not None:
-                        if pub_at.tzinfo is None:
-                            pub_at = pub_at.replace(tzinfo=UTC)
-                        if pub_at < cutoff_ingest:
-                            logger.debug(
-                                f"Skipping historical entry '{e.title}' published {e.published_at} (> {max_age_days}d ago)"
-                            )
-                            continue
+                    eff_pub = compute_effective_published_at(
+                        e.published_at, e.first_seen_at
+                    )
+                    e.metadata = dict(e.metadata or {})
+                    e.metadata["effective_published_at"] = eff_pub.isoformat()
+                    if eff_pub < cutoff_ingest:
+                        logger.debug(
+                            f"Skipping historical entry '{e.title}' effective_published_at={eff_pub} (> {max_age_days}d ago)"
+                        )
+                        continue
                     fresh_entries.append(e)
                 new_raw_entries = fresh_entries
 
@@ -777,6 +787,7 @@ class MonitorService:
                 except Exception:
                     pass
 
+            touched_cluster_ids: set[str] = set()
             async with self._uow_factory() as uow:
                 for (
                     entry,
@@ -791,6 +802,32 @@ class MonitorService:
                         await uow.analyses.add(analysis)
                         added_entry.analysis = analysis
                         new_entries_count += 1
+
+                        # Phase 3 Shadow-Mode Anti-Spam & Corroboration Telemetry (ZERO drops)
+                        try:
+                            trust_eval = ingestion_trust_service.evaluate_entry(
+                                added_entry, source
+                            )
+                            await ingestion_trust_service.upsert_audit(
+                                uow.session, trust_eval
+                            )
+                            added_entry.metadata = dict(added_entry.metadata or {})
+                            added_entry.metadata["corroboration_status"] = (
+                                trust_eval.corroboration_status
+                            )
+                            added_entry.metadata["independent_publisher_count"] = (
+                                trust_eval.independent_publisher_count
+                            )
+                            added_entry.metadata["trust_status"] = (
+                                trust_eval.shadow_action
+                            )
+                            sid_str = str(added_entry.metadata.get("story_id") or "")
+                            if sid_str:
+                                touched_cluster_ids.add(sid_str)
+                        except Exception as trust_err:
+                            logger.debug(
+                                f"Shadow trust telemetry notice (non-blocking): {trust_err}"
+                            )
 
                         # Ingest native document into multilingual event architecture
                         try:
@@ -902,6 +939,17 @@ class MonitorService:
 
                     except (DuplicateEntryError, IntegrityError):
                         continue
+
+                # Re-evaluate corroboration across touched story clusters
+                if touched_cluster_ids:
+                    try:
+                        await ingestion_trust_service.reevaluate_cluster_corroboration(
+                            uow.session, list(touched_cluster_ids)
+                        )
+                    except Exception as corrob_err:
+                        logger.debug(
+                            f"Cluster corroboration re-evaluation notice: {corrob_err}"
+                        )
 
                 # Update source telemetry
                 source.last_fetched_at = datetime.now(UTC)

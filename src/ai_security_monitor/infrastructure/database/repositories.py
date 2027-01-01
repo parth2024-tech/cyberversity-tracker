@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, desc, false, func, or_, select, text
+from sqlalchemy import and_, case, desc, false, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -61,6 +61,7 @@ from ai_security_monitor.infrastructure.database.models import (
     EntryEntityModel,
     EntryModel,
     FetchLogModel,
+    IngestionTrustAuditModel,
     ReceiptModel,
     SourceModel,
     WatchlistRuleModel,
@@ -101,6 +102,7 @@ class SQLAlchemyEntryRepository(EntryRepository):
             summary=entry.summary,
             published_at=entry.published_at,
             fetched_at=entry.fetched_at,
+            first_seen_at=entry.first_seen_at or entry.fetched_at or datetime.now(UTC),
             category=entry.category.value,
             tags=entry.tags,
             extra_metadata=entry.metadata,
@@ -157,6 +159,14 @@ class SQLAlchemyEntryRepository(EntryRepository):
         else:
             stmt = stmt.where(EntryModel.is_purged.is_(False))
 
+        effective_pub_expr = case(
+            (
+                EntryModel.published_at < EntryModel.first_seen_at,
+                EntryModel.published_at,
+            ),
+            else_=EntryModel.first_seen_at,
+        )
+
         if filters and filters.sort_by == "velocity":
             if not analysis_joined:
                 stmt = stmt.outerjoin(
@@ -164,17 +174,17 @@ class SQLAlchemyEntryRepository(EntryRepository):
                 )
             stmt = stmt.order_by(
                 desc(AnalysisModelDB.threat_velocity),
-                desc(EntryModel.published_at),
+                desc(effective_pub_expr),
                 desc(EntryModel.fetched_at),
             )
         elif filters and filters.sort_by == "top":
-            # Top news blends recency and impact: newest dispatches lead, ranked by velocity/stars
+            # Top news blends recency and impact: newest dispatches lead (clamped by first_seen_at)
             if not analysis_joined:
                 stmt = stmt.outerjoin(
                     AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
                 )
             stmt = stmt.order_by(
-                desc(EntryModel.published_at),
+                desc(effective_pub_expr),
                 desc(AnalysisModelDB.threat_velocity),
                 desc(EntryModel.fetched_at),
             )
@@ -185,7 +195,7 @@ class SQLAlchemyEntryRepository(EntryRepository):
                 )
             stmt = stmt.order_by(
                 desc(AnalysisModelDB.blast_radius_score),
-                desc(EntryModel.published_at),
+                desc(effective_pub_expr),
                 desc(EntryModel.fetched_at),
             )
         elif filters and filters.sort_by == "severity":
@@ -195,17 +205,17 @@ class SQLAlchemyEntryRepository(EntryRepository):
                 )
             stmt = stmt.order_by(
                 desc(AnalysisModelDB.severity_index),
-                desc(EntryModel.published_at),
+                desc(effective_pub_expr),
                 desc(EntryModel.fetched_at),
             )
         elif filters and filters.sort_by == "published":
             stmt = stmt.order_by(
-                desc(EntryModel.published_at), desc(EntryModel.fetched_at)
+                desc(effective_pub_expr), desc(EntryModel.fetched_at)
             )
         else:
-            # Default "newest": order by published_at DESC so the latest research, models, and intelligence lead the feed
+            # Default "newest": order by MIN(published_at, first_seen_at) DESC so future-dated items cannot pin slot #1
             stmt = stmt.order_by(
-                desc(EntryModel.published_at), desc(EntryModel.fetched_at)
+                desc(effective_pub_expr), desc(EntryModel.fetched_at)
             )
 
         if pagination:
@@ -654,6 +664,11 @@ class SQLAlchemyEntryRepository(EntryRepository):
                 .execution_options(synchronize_session=False)
             )
             await self._session.execute(
+                sa_delete(IngestionTrustAuditModel)
+                .where(IngestionTrustAuditModel.entry_id.in_(target_subq))
+                .execution_options(synchronize_session=False)
+            )
+            await self._session.execute(
                 sa_update(DocumentModel)
                 .where(DocumentModel.entry_id.in_(target_subq))
                 .values(entry_id=None)
@@ -699,6 +714,11 @@ class SQLAlchemyEntryRepository(EntryRepository):
             await self._session.execute(
                 sa_delete(ReceiptModel)
                 .where(ReceiptModel.entry_id.in_(chunk))
+                .execution_options(synchronize_session=False)
+            )
+            await self._session.execute(
+                sa_delete(IngestionTrustAuditModel)
+                .where(IngestionTrustAuditModel.entry_id.in_(chunk))
                 .execution_options(synchronize_session=False)
             )
             await self._session.execute(
@@ -1505,6 +1525,7 @@ class SQLAlchemyEntryRepository(EntryRepository):
             summary=model.summary,
             published_at=model.published_at,
             fetched_at=model.fetched_at,
+            first_seen_at=getattr(model, "first_seen_at", None) or model.fetched_at,
             category=category_enum,
             tags=model.tags or [],
             metadata=meta,
@@ -1678,6 +1699,8 @@ class SQLAlchemySourceRepository(SourceRepository):
             consecutive_failures=source.consecutive_failures,
             quarantined_at=source.quarantined_at,
             quarantine_reason=source.quarantine_reason,
+            trust_tier=int(source.trust_tier) if source.trust_tier in (1, 2, 3) else 2,
+            trust_override=source.trust_override,
             last_fetched_at=source.last_fetched_at,
             last_status=source.last_status.value if source.last_status else None,
             last_entries_new=source.last_entries_new,
@@ -1739,6 +1762,8 @@ class SQLAlchemySourceRepository(SourceRepository):
         model.consecutive_failures = source.consecutive_failures
         model.quarantined_at = source.quarantined_at
         model.quarantine_reason = source.quarantine_reason
+        model.trust_tier = int(source.trust_tier) if source.trust_tier in (1, 2, 3) else 2
+        model.trust_override = source.trust_override
         model.last_fetched_at = source.last_fetched_at
         model.last_status = source.last_status.value if source.last_status else None
         model.last_entries_new = source.last_entries_new
@@ -1820,6 +1845,8 @@ class SQLAlchemySourceRepository(SourceRepository):
             consecutive_failures=getattr(model, "consecutive_failures", 0) or 0,
             quarantined_at=getattr(model, "quarantined_at", None),
             quarantine_reason=getattr(model, "quarantine_reason", None),
+            trust_tier=int(getattr(model, "trust_tier", 2) or 2),
+            trust_override=getattr(model, "trust_override", None),
             last_fetched_at=model.last_fetched_at,
             last_status=FetchStatus(model.last_status) if model.last_status else None,
             last_entries_new=model.last_entries_new,

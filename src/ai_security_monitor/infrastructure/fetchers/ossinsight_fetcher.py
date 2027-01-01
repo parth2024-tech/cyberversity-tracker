@@ -88,7 +88,8 @@ class OSSInsightFetcher(BaseFetcher):
                 "User-Agent": settings.fetch.user_agent,
                 "Accept": "application/json",
             },
-            follow_redirects=True,
+            follow_redirects=False,
+            trust_env=False,
         ) as client:
             for lang in languages:
                 try:
