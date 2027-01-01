@@ -391,3 +391,97 @@ async def test_mcp_worldwide_ai_news_search_hybrid(tmp_path):
         assert len(parsed) == 1
         assert parsed[0]["title"] == "vLLM v0.6.3 Engine Release"
         assert parsed[0]["category"] == "ai_models"
+
+
+@pytest.mark.asyncio
+async def test_search_fts_preserves_technical_tokenchars_cpp_csharp(tmp_path):
+    """search_fts must preserve '+' and '#' tokenchars for C++ and C# queries."""
+    test_db = tmp_path / "test_fts_tokenchars.db"
+    mgr = DatabaseManager(url=f"sqlite+aiosqlite:///{test_db}")
+    await mgr.init_db()
+
+    source = Source(name="Systems Feed", category=Category.AI_TECH, type=SourceType.RSS)
+    async with mgr.session() as session:
+        await SQLAlchemySourceRepository(session).add(source)
+        await session.commit()
+
+        entry_repo = SQLAlchemyEntryRepository(session)
+        now = datetime.now(UTC)
+        cpp_entry = Entry(
+            source_id=source.id,
+            title="llama.cpp C++20 SIMD Kernel",
+            url="https://example.com/cpp-kernel",
+            summary="High-throughput C++ inference engine.",
+            content_hash="fts_cpp_001",
+            category=Category.AI_TECH,
+            published_at=now - timedelta(hours=2),
+        )
+        csharp_entry = Entry(
+            source_id=source.id,
+            title="ONNX Runtime C# Bindings",
+            url="https://example.com/csharp-bindings",
+            summary="Zero-allocation C# inference wrapper.",
+            content_hash="fts_cs_002",
+            category=Category.AI_TECH,
+            published_at=now - timedelta(hours=3),
+        )
+        plain_c_entry = Entry(
+            source_id=source.id,
+            title="Pure C99 Matrix Library",
+            url="https://example.com/c99-lib",
+            summary="Minimal C99 implementation with zero object-oriented syntax.",
+            content_hash="fts_c_003",
+            category=Category.AI_TECH,
+            published_at=now - timedelta(hours=1),
+        )
+        await entry_repo.add(cpp_entry)
+        await entry_repo.add(csharp_entry)
+        await entry_repo.add(plain_c_entry)
+        await session.commit()
+
+        cpp_results = await entry_repo.search_fts("C++", limit=10)
+        assert any(r.id == cpp_entry.id for r in cpp_results)
+        assert all(r.id != plain_c_entry.id for r in cpp_results)
+
+        cs_results = await entry_repo.search_fts("C#", limit=10)
+        assert any(r.id == csharp_entry.id for r in cs_results)
+        assert all(r.id != plain_c_entry.id for r in cs_results)
+
+    await mgr.close()
+
+
+@pytest.mark.asyncio
+async def test_search_hybrid_clamps_stale_since_to_max_age_days(tmp_path):
+    """search_hybrid fallback must clamp caller since to max_age_days cutoff."""
+    test_db = tmp_path / "test_hybrid_since_clamp.db"
+    mgr = DatabaseManager(url=f"sqlite+aiosqlite:///{test_db}")
+    await mgr.init_db()
+
+    source = Source(name="Freshness Feed", category=Category.AI_TECH, type=SourceType.RSS)
+    async with mgr.session() as session:
+        await SQLAlchemySourceRepository(session).add(source)
+        await session.commit()
+
+        entry_repo = SQLAlchemyEntryRepository(session)
+        now = datetime.now(UTC)
+        stale_entry = Entry(
+            source_id=source.id,
+            title="UnmatchedTokenXYZ Old Archive",
+            url="https://example.com/old-archive",
+            summary="Published 25 days ago.",
+            content_hash="clamp_stale_001",
+            category=Category.AI_TECH,
+            published_at=now - timedelta(days=25),
+        )
+        await entry_repo.add(stale_entry)
+        await session.commit()
+
+        results = await entry_repo.search_hybrid(
+            "UnmatchedTokenXYZ",
+            limit=10,
+            since=now - timedelta(days=30),
+            max_age_days=14,
+        )
+        assert all(r.id != stale_entry.id for r in results)
+
+    await mgr.close()

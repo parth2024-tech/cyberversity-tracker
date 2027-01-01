@@ -298,3 +298,31 @@ async def test_curl_cffi_impersonation_fallback():
         assert resp is not None
         assert resp.status_code == 200
         assert b"Success from curl_cffi" in resp.content
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_per_domain_concurrency_and_pruning():
+    """RateLimiter must isolate domain locks so slow domains do not block fast domains."""
+    import asyncio
+
+    limiter = RateLimiter(base_delay=0.05, max_delay=1.0)
+    limiter.set_domain_cooldown("slow.example.com", 0.35)
+
+    t0 = time.monotonic()
+    await limiter.throttle_domain("fast.example.com", min_interval=0.01)
+    fast_elapsed = time.monotonic() - t0
+    assert fast_elapsed < 0.2
+
+    # Concurrent calls: fast domain finishes well before slow domain's 0.35s cooldown
+    t1 = time.monotonic()
+    slow_task = asyncio.create_task(limiter.throttle_domain("slow.example.com", min_interval=0.01))
+    await asyncio.sleep(0.01)
+    await limiter.throttle_domain("other.example.com", min_interval=0.01)
+    other_elapsed = time.monotonic() - t1
+    assert other_elapsed < 0.2
+    await slow_task
+
+    # Verify bounded pruning when >1000 domains are tracked
+    for i in range(1005):
+        limiter._get_domain_lock(f"domain-{i}.example.com")
+    assert len(limiter._domain_locks) <= 1000

@@ -489,3 +489,54 @@ async def test_dismiss_schedules_background_profile_refresh():
             assert resp.json()["persisted"] is True
 
         mock_refresh.assert_awaited_once_with(force=True)
+
+
+@pytest.mark.asyncio
+async def test_top_mode_pagination_across_multiple_pages():
+    """mode='top' must paginate across >15 balanced cards without dropping items."""
+    now_iso = datetime.now(UTC).isoformat()
+    raw_pool = [
+        {
+            "id": str(uuid4()),
+            "title": f"Qwen Model Release #{i}",
+            "summary": "New open-weights frontier model benchmarked.",
+            "source_name": f"AI Lab {i}",
+            "url": f"https://labs.example.com/release-{i}",
+            "category": "ai_models",
+            "published_at": now_iso,
+            "threat_velocity": 95 - i,
+        }
+        for i in range(25)
+    ]
+
+    async def fake_query(**kwargs):
+        offset = kwargs.get("offset", 0)
+        limit = kwargs.get("limit", 15)
+        return raw_pool[offset : offset + limit], len(raw_pool)
+
+    app = create_app()
+    with patch(
+        "ai_security_monitor.presentation.api.routers.reels.query_serialized_entries",
+        side_effect=fake_query,
+    ):
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            r1 = await client.get("/api/reels?mode=top&cursor=0&limit=15")
+            assert r1.status_code == 200
+            d1 = r1.json()
+            assert len(d1["items"]) == 15
+            assert d1["next_cursor"] == 15
+            assert d1["has_more"] is True
+
+            r2 = await client.get(f"/api/reels?mode=top&cursor={d1['next_cursor']}&limit=15")
+            assert r2.status_code == 200
+            d2 = r2.json()
+            assert len(d2["items"]) == 10
+            assert d2["next_cursor"] is None
+            assert d2["has_more"] is False
+
+            ids1 = {item["id"] for item in d1["items"]}
+            ids2 = {item["id"] for item in d2["items"]}
+            assert len(ids1 | ids2) == 25
+            assert ids1.isdisjoint(ids2)

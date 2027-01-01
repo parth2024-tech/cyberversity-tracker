@@ -357,3 +357,42 @@ async def test_rss_fetcher_curl_cffi_impersonation_on_403(rss_source: Source):
 
     assert len(raw) == 2
     assert "DeepSeek R3" in raw[0]["title"]
+
+
+@pytest.mark.asyncio
+async def test_rss_fetcher_parses_via_to_thread_and_records_date_parsed(rss_source: Source):
+    """RSSFetcher must offload feedparser.parse via asyncio.to_thread and record date_parsed."""
+    import asyncio
+
+    import feedparser
+
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.content = RSS_FEED_XML
+    mock_response.headers = {}
+    mock_response.encoding = "utf-8"
+    mock_response.raise_for_status = MagicMock()
+
+    to_thread_calls = []
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(func, *args, **kwargs):
+        to_thread_calls.append(func)
+        return await real_to_thread(func, *args, **kwargs)
+
+    with (
+        patch(
+            "ai_security_monitor.infrastructure.fetchers.rss_fetcher.safe_get",
+            new=AsyncMock(return_value=mock_response),
+        ),
+        patch(
+            "ai_security_monitor.infrastructure.fetchers.rss_fetcher.asyncio.to_thread",
+            side_effect=spy_to_thread,
+        ),
+    ):
+        fetcher = RSSFetcher(rss_source)
+        raw = await fetcher._fetch_raw()
+
+    assert feedparser.parse in to_thread_calls
+    assert len(raw) == 2
+    assert "date_parsed" in raw[0]["metadata"]
