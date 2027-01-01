@@ -24,7 +24,20 @@ class RateLimiter:
         self.max_delay = max_delay
         self._domain_last_request: dict[str, float] = {}
         self._domain_cooldowns: dict[str, float] = {}
-        self._lock = asyncio.Lock()
+        self._domain_locks: dict[str, asyncio.Lock] = {}
+
+    def _get_domain_lock(self, domain: str) -> asyncio.Lock:
+        """Return a per-domain asyncio.Lock, pruning idle entries if bounded cap exceeded."""
+        lock = self._domain_locks.get(domain)
+        if lock is None:
+            if len(self._domain_locks) >= 1000:
+                unlocked = [k for k, v in self._domain_locks.items() if not v.locked()]
+                for k in unlocked[:500]:
+                    self._domain_locks.pop(k, None)
+                    self._domain_last_request.pop(k, None)
+            lock = asyncio.Lock()
+            self._domain_locks[domain] = lock
+        return lock
 
     def compute_backoff(self, attempt: int) -> float:
         """Compute exponential backoff with full jitter: random(0, min(max_delay, base * 2^attempt))."""
@@ -67,7 +80,8 @@ class RateLimiter:
 
     async def throttle_domain(self, domain: str, min_interval: float = 1.5) -> None:
         """Enforce minimal polite interval between sequential requests to the same domain."""
-        async with self._lock:
+        lock = self._get_domain_lock(domain)
+        async with lock:
             now = time.time()
             # Check domain cooldown
             cooldown_until = self._domain_cooldowns.get(domain, 0.0)
@@ -76,6 +90,8 @@ class RateLimiter:
                 logger.debug(f"Domain {domain} in cooldown; waiting {wait_sec:.2f}s")
                 await asyncio.sleep(wait_sec)
                 now = time.time()
+            elif domain in self._domain_cooldowns:
+                self._domain_cooldowns.pop(domain, None)
 
             last_req = self._domain_last_request.get(domain, 0.0)
             elapsed = now - last_req
@@ -87,5 +103,10 @@ class RateLimiter:
 
     def set_domain_cooldown(self, domain: str, seconds: float) -> None:
         """Mark a domain as cooled down for a specific period."""
-        self._domain_cooldowns[domain] = time.time() + seconds
+        now = time.time()
+        if len(self._domain_cooldowns) >= 1000:
+            expired = [k for k, v in self._domain_cooldowns.items() if v <= now]
+            for k in expired:
+                self._domain_cooldowns.pop(k, None)
+        self._domain_cooldowns[domain] = now + seconds
         logger.warning(f"Set {seconds}s cooldown on domain {domain}")

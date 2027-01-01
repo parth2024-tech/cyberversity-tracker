@@ -277,7 +277,9 @@ class RSSFetcher(BaseFetcher):
                             timeout=req_timeout,
                         )
                         if refetch_resp.status_code == 200:
-                            feed = feedparser.parse(refetch_resp.content)
+                            feed = await asyncio.to_thread(
+                                feedparser.parse, refetch_resp.content
+                            )
                             discovered_entries = self._extract_entries(feed)
                             if discovered_entries:
                                 if self.source.config is None:
@@ -309,7 +311,7 @@ class RSSFetcher(BaseFetcher):
         # This is the correct way to invoke feedparser per its documentation.
         # Decoding bytes to a string first strips the encoding declaration,
         # causing feedparser to mis-parse Atom 1.0 feeds as empty.
-        feed = feedparser.parse(raw_bytes)
+        feed = await asyncio.to_thread(feedparser.parse, raw_bytes)
         entries = self._extract_entries(feed)
 
         # ── Bozo / malformed-XML recovery ──────────────────────────────────
@@ -326,7 +328,7 @@ class RSSFetcher(BaseFetcher):
                 for enc in _CHINESE_ENCODINGS:
                     try:
                         decoded = raw_bytes.decode(enc, errors="replace")
-                        feed2 = feedparser.parse(decoded)
+                        feed2 = await asyncio.to_thread(feedparser.parse, decoded)
                         if feed2.entries:
                             logger.info(
                                 f"Recovered {len(feed2.entries)} entries for "
@@ -341,7 +343,7 @@ class RSSFetcher(BaseFetcher):
             if not entries:
                 try:
                     decoded_utf8 = raw_bytes.decode("utf-8", errors="replace")
-                    feed3 = feedparser.parse(decoded_utf8)
+                    feed3 = await asyncio.to_thread(feedparser.parse, decoded_utf8)
                     if feed3.entries:
                         logger.info(
                             f"Recovered {len(feed3.entries)} entries for "
@@ -564,6 +566,7 @@ class RSSFetcher(BaseFetcher):
                 "provenance_type": "trending_repo"
                 if extracted_repo_url
                 else (self.source.config or {}).get("provenance_type", "rss_feed"),
+                "date_parsed": parsed_date,
             }
             if extracted_repo_url:
                 entry_meta["repo_url"] = extracted_repo_url

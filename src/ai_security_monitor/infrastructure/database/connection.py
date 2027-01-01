@@ -220,10 +220,6 @@ class DatabaseManager:
                     cursor.execute("PRAGMA auto_vacuum = INCREMENTAL")
                 except Exception:
                     pass
-                try:
-                    cursor.execute("PRAGMA optimize")
-                except Exception:
-                    pass
                 cursor.close()
 
                 # Zero-Daemon In-Process Vector Memory: sqlite-vec extension (Pillar 1)
@@ -588,19 +584,12 @@ class DatabaseManager:
                 pass
 
     async def maintain_fts_and_storage(self) -> None:
-        """Run FTS rebuild, segment optimization, and incremental vacuum (Defect Ledger D2)."""
+        """Run FTS segment optimization, incremental vacuum, and PRAGMA optimize."""
         if not self.url.startswith("sqlite"):
             return
         async with self.engine.begin() as conn:
             try:
-                # Rebuild FTS5 index to eliminate orphan or duplicate segments
-                await conn.execute(
-                    text("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
-                )
-            except Exception:
-                pass
-            try:
-                # Merge FTS5 b-tree index segments
+                # Merge FTS5 b-tree index segments without full exclusive rebuild
                 await conn.execute(
                     text("INSERT INTO entries_fts(entries_fts) VALUES('optimize')")
                 )

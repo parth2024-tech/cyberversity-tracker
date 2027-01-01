@@ -247,7 +247,9 @@ class SQLAlchemyEntryRepository(EntryRepository):
         quoted_terms = []
         for t in tokens:
             escaped_t = t.replace('"', '""')
-            clean_t = escaped_t.rstrip(".-_+#")
+            # Preserve technical suffixes (+, #, -, _) matching entries_fts tokenchars;
+            # only strip trailing sentence-ending dots.
+            clean_t = escaped_t.rstrip(".")
             if clean_t:
                 quoted_terms.append(f'"{clean_t}"*')
             else:
@@ -275,17 +277,17 @@ class SQLAlchemyEntryRepository(EntryRepository):
             ordered = [models_by_id[eid] for eid in entry_ids if eid in models_by_id]
             return [self._model_to_entity(m) for m in ordered]
         except Exception:
-            # Fallback to ILIKE if FTS5 table is uninitialized
-            raw_fallback = " ".join(tokens)
+            # Fallback to per-token ILIKE if FTS5 table is uninitialized
+            token_clauses = [
+                or_(
+                    EntryModel.title.ilike(f"%{t}%"),
+                    EntryModel.summary.ilike(f"%{t}%"),
+                )
+                for t in tokens[:6]
+            ]
             stmt = (
                 select(EntryModel)
-                .where(
-                    or_(
-                        EntryModel.title.ilike(f"%{raw_fallback}%"),
-                        EntryModel.summary.ilike(f"%{raw_fallback}%"),
-                    ),
-                    EntryModel.is_purged.is_(False),
-                )
+                .where(and_(*token_clauses), EntryModel.is_purged.is_(False))
                 .order_by(desc(EntryModel.published_at))
                 .limit(limit)
             )
@@ -437,36 +439,47 @@ class SQLAlchemyEntryRepository(EntryRepository):
         # ------------------------------------------------------------------
         # Leg 2: Semantic Vector Search (sqlite-vec entries_vec KNN + Cosine fallback)
         # ------------------------------------------------------------------
-        try:
-            vec_json = json.dumps(query_vec or [])
-            knn_sql = text(
-                "SELECT entry_id, distance FROM entries_vec "
-                "WHERE embedding MATCH :vec "
-                "ORDER BY distance LIMIT :k"
-            )
-            knn_limit = max((limit + offset) * 3, 60)
-            res = await self._session.execute(knn_sql, {"vec": vec_json, "k": knn_limit})
-            rows = res.fetchall()
-            for row in rows:
-                try:
-                    raw_id = str(row[0])
-                    eid = UUID(hex=raw_id.replace("-", ""))
-                    if eid in candidate_map:
-                        if eid not in ranked_sem and _passes_filters(candidate_map[eid]):
-                            ranked_sem.append(eid)
-                    else:
-                        cand_entry = await self.get(eid)
-                        if cand_entry and _passes_filters(cand_entry):
-                            candidate_map[cand_entry.id] = cand_entry
-                            if cand_entry.id not in ranked_sem:
-                                ranked_sem.append(cand_entry.id)
-                except Exception:
-                    continue
-        except Exception as vec_err:
-            logger.debug("entries_vec KNN unavailable in search_hybrid: %s", vec_err)
+        if query_vec:
+            try:
+                vec_json = json.dumps(query_vec)
+                knn_sql = text(
+                    "SELECT entry_id, distance FROM entries_vec "
+                    "WHERE embedding MATCH :vec "
+                    "ORDER BY distance LIMIT :k"
+                )
+                knn_limit = max((limit + offset) * 3, 60)
+                res = await self._session.execute(knn_sql, {"vec": vec_json, "k": knn_limit})
+                rows = res.fetchall()
+                ordered_ids: list[UUID] = []
+                missing_ids: list[UUID] = []
+                for row in rows:
+                    try:
+                        eid = UUID(hex=str(row[0]).replace("-", ""))
+                        ordered_ids.append(eid)
+                        if eid not in candidate_map:
+                            missing_ids.append(eid)
+                    except Exception:
+                        continue
+
+                if missing_ids:
+                    batch_stmt = select(EntryModel).where(
+                        EntryModel.id.in_([str(mid) for mid in missing_ids]),
+                        EntryModel.is_purged.is_(False),
+                    )
+                    batch_res = await self._session.execute(batch_stmt)
+                    for m in batch_res.scalars().all():
+                        ent = self._model_to_entity(m)
+                        candidate_map[ent.id] = ent
+
+                for eid in ordered_ids:
+                    cand_entry = candidate_map.get(eid)
+                    if cand_entry and _passes_filters(cand_entry) and eid not in ranked_sem:
+                        ranked_sem.append(eid)
+            except Exception as vec_err:
+                logger.debug("entries_vec KNN unavailable in search_hybrid: %s", vec_err)
 
         # In-memory cosine similarity fallback across recent entries if semantic leg has few results
-        if len(ranked_sem) < max(limit, 10):
+        if query_vec and len(ranked_sem) < max(limit, 10):
             try:
                 recent_models_stmt = select(EntryModel).where(EntryModel.is_purged.is_(False))
                 if cutoff and cutoff_naive:
@@ -503,7 +516,7 @@ class SQLAlchemyEntryRepository(EntryRepository):
                 for re_e, r_vec in zip(fb_candidates, fb_vecs, strict=True):
                     if r_vec:
                         sim = embedding_service.cosine_similarity(
-                            query_vec or [], r_vec
+                            query_vec, r_vec
                         )
                         scored_fallbacks.append((sim, re_e))
                 scored_fallbacks.sort(key=lambda x: x[0], reverse=True)
@@ -515,11 +528,15 @@ class SQLAlchemyEntryRepository(EntryRepository):
 
         # If neither channel returned candidates, fallback to text ILIKE via standard list
         if not candidate_map:
+            effective_since = cutoff
+            if since is not None:
+                since_utc = since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+                effective_since = max(since_utc, cutoff) if cutoff is not None else since_utc
             return await self.list(
                 filters=EntryFilters(
                     category=cat_filter,
                     categories=valid_cats,
-                    since=since or cutoff,
+                    since=effective_since,
                     search=clean_query,
                     region=region,
                     country=country,

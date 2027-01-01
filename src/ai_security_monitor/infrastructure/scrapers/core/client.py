@@ -110,7 +110,11 @@ class ResilientScraperClient:
             logger.info(
                 f"Retrying request with curl_cffi Chrome TLS impersonation: {url}"
             )
-            async with AsyncSession(impersonate="chrome131") as s:
+            async with AsyncSession(
+                impersonate="chrome131",
+                trust_env=False,
+                proxy="",
+            ) as s:
                 curl_resp = await s.request(
                     method=method.upper(),
                     url=url,
@@ -119,6 +123,7 @@ class ResilientScraperClient:
                     params=params,
                     json=json_body,
                     timeout=self.timeout,
+                    allow_redirects=False,
                 )
                 req = httpx.Request(
                     method=method.upper(),
@@ -176,6 +181,12 @@ class ResilientScraperClient:
                 if resp.status_code in (401, 403) and (
                     "twitter.com" in domain or "x.com" in domain
                 ):
+                    used_auth_token = req_cookies.get("auth_token")
+                    if used_auth_token:
+                        for acc in self.session_pool.accounts:
+                            if acc.auth_token == used_auth_token:
+                                acc.mark_rate_limited()
+                                break
                     self.session_pool.guest_token = None
                     (
                         new_headers,
@@ -183,10 +194,12 @@ class ResilientScraperClient:
                         _,
                     ) = await self.session_pool.prepare_request(client)
                     req_headers.update(new_headers)
-                    req_cookies.update(new_cookies)
+                    req_cookies = dict(new_cookies)
+                    backoff = self.rate_limiter.compute_backoff(attempt)
                     logger.info(
-                        "Refreshed Twitter credentials after 401/403, retrying..."
+                        f"Refreshed Twitter credentials after {resp.status_code}, retrying in {backoff:.2f}s..."
                     )
+                    await asyncio.sleep(backoff)
                     continue
 
                 # Anti-bot detection: 403, 429, or Cloudflare challenge pages

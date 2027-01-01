@@ -495,26 +495,43 @@ async def get_reels_feed(
     else:  # "top"
         sort_by = "velocity"
 
-    # Over-fetch candidates to absorb noise/dedup/repo-cap filtering without starving pages
-    fetch_limit = min(max(limit * 4, 40), 80) if mode in ("top", "repos", "all") else min(limit * 2, 60)
-
-    entries, total = await query_serialized_entries(
-        category=category,
-        sort_by=sort_by,
-        watchlist_only=watchlist_only,
-        region=region,
-        hours=freshness_hours,
-        limit=fetch_limit,
-        offset=cursor,
-    )
-
     if mode == "top":
-        max_repos = max(2, (limit * 2) // 15) if limit > 15 else 2
-        cards = _select_balanced_top_cards(
-            entries, limit=limit, max_repo_items=max_repos, max_per_source=2
+        target_count = cursor + limit + 1
+        fetch_limit = min(max(target_count * 3, 80), 400)
+        entries, total = await query_serialized_entries(
+            category=category,
+            sort_by=sort_by,
+            watchlist_only=watchlist_only,
+            region=region,
+            hours=freshness_hours,
+            limit=fetch_limit,
+            offset=0,
         )
-        scanned_count = len(entries)
+        page_factor = max(1, (cursor + limit + limit - 1) // limit)
+        base_repos = max(2, (limit * 2) // 15) if limit > 15 else 2
+        all_cards = _select_balanced_top_cards(
+            entries,
+            limit=target_count,
+            max_repo_items=base_repos * page_factor,
+            max_per_source=2 * page_factor,
+        )
+        cards = all_cards[cursor : cursor + limit]
+        has_more = len(all_cards) > cursor + len(cards)
+        next_cursor = cursor + len(cards) if has_more else None
     else:
+        # Over-fetch candidates to absorb noise/dedup filtering without starving pages
+        fetch_limit = min(max(limit * 4, 40), 80) if mode in ("repos", "all") else min(limit * 2, 60)
+
+        entries, total = await query_serialized_entries(
+            category=category,
+            sort_by=sort_by,
+            watchlist_only=watchlist_only,
+            region=region,
+            hours=freshness_hours,
+            limit=fetch_limit,
+            offset=cursor,
+        )
+
         cards = []
         seen_keys: set[str] = set()
         scanned_count = 0
@@ -535,8 +552,8 @@ async def get_reels_feed(
             if len(cards) >= limit:
                 break
 
-    next_cursor = cursor + scanned_count
-    has_more = next_cursor < total and scanned_count > 0
+        next_cursor = cursor + scanned_count
+        has_more = next_cursor < total and scanned_count > 0
 
     return ReelsFeedResponse(
         items=cards,

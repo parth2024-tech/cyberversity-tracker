@@ -336,8 +336,8 @@ class SchedulerService:
                         def _safe_sqlite_backup(src_p: Path, dst_p: Path) -> None:
                             import sqlite3
 
-                            with sqlite3.connect(str(src_p)) as src_conn:
-                                with sqlite3.connect(str(dst_p)) as dst_conn:
+                            with sqlite3.connect(str(src_p), timeout=30.0) as src_conn:
+                                with sqlite3.connect(str(dst_p), timeout=30.0) as dst_conn:
                                     src_conn.backup(dst_conn)
 
                         await asyncio.to_thread(_safe_sqlite_backup, db_file, dest_file)
