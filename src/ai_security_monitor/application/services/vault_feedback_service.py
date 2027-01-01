@@ -211,8 +211,16 @@ class VaultFeedbackService:
     def calculate_affinity(self, entry: Entry) -> float:
         """Calculate dynamic personalized affinity score (0.0 to 1.0)
         combining Rocchio vector centroid cosine similarity and heuristic profile alignment.
+        Snapshots mutable profile references once so concurrent refresh_profile() rebinding
+        is safe when called from worker threads via asyncio.to_thread().
         """
-        if self._total_vaulted == 0 and self._user_centroid is None:
+        total_vaulted = self._total_vaulted
+        keyword_weights = self._keyword_weights
+        ecosystem_weights = self._ecosystem_weights
+        category_weights = self._category_weights
+        user_centroid = self._user_centroid
+
+        if total_vaulted == 0 and user_centroid is None:
             return 0.0
 
         heuristic_score = 0.0
@@ -223,14 +231,14 @@ class VaultFeedbackService:
         keyword_hits = 0
         total_token_weight = 0
         for token in tokens:
-            if token in self._keyword_weights:
+            if token in keyword_weights:
                 keyword_hits += 1
-                total_token_weight += self._keyword_weights[token]
+                total_token_weight += keyword_weights[token]
 
         if keyword_hits > 0:
             keyword_score = min(
                 0.6,
-                (total_token_weight / max(1, self._total_vaulted)) * 0.15
+                (total_token_weight / max(1, total_vaulted)) * 0.15
                 + (keyword_hits * 0.08),
             )
             heuristic_score += keyword_score
@@ -240,7 +248,7 @@ class VaultFeedbackService:
             eco_hits = sum(
                 1
                 for eco in entry.analysis.affected_ecosystem
-                if eco.lower() in self._ecosystem_weights
+                if eco.lower() in ecosystem_weights
             )
             if eco_hits > 0:
                 heuristic_score += min(0.3, eco_hits * 0.15)
@@ -251,18 +259,16 @@ class VaultFeedbackService:
             if hasattr(entry.category, "value")
             else str(entry.category)
         )
-        if cat_val in self._category_weights:
-            cat_ratio = self._category_weights[cat_val] / max(1, self._total_vaulted)
+        if cat_val in category_weights:
+            cat_ratio = category_weights[cat_val] / max(1, total_vaulted)
             heuristic_score += min(0.1, cat_ratio * 0.1)
 
         heuristic_score = min(1.0, heuristic_score)
 
         # 4. Pillar 2: Rocchio Vector Centroid Cosine Similarity
-        if self._user_centroid is not None and text:
+        if user_centroid is not None and text:
             entry_vec = embedding_service.embed_text(text)
-            cos_sim = embedding_service.cosine_similarity(
-                entry_vec, self._user_centroid
-            )
+            cos_sim = embedding_service.cosine_similarity(entry_vec, user_centroid)
             vector_affinity = max(0.0, cos_sim)
             # 70% dynamic vector centroid + 30% heuristic profile
             blended = 0.70 * vector_affinity + 0.30 * heuristic_score

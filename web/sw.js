@@ -94,7 +94,7 @@ self.addEventListener('fetch', (event) => {
           return response;
         })
         .catch(async () => {
-          const cached = await caches.match(request);
+          const cached = await caches.match(request, { cacheName: API_CACHE_NAME });
           if (cached) {
             return cached;
           }
@@ -130,14 +130,14 @@ self.addEventListener('fetch', (event) => {
         const timer = setTimeout(async () => {
           if (!settled) {
             settled = true;
-            const cached = await caches.match(request, { ignoreSearch: true });
+            const cached = await caches.match(request, { cacheName: CACHE_NAME, ignoreSearch: true });
             if (cached) {
               resolve(cached);
               return;
             }
             if (request.mode === 'navigate' || request.destination === 'document') {
-              const fallback = await caches.match('/');
-              resolve(fallback || (await caches.match('/index.html')) || new Response('Offline', { status: 503 }));
+              const fallback = await caches.match('/', { cacheName: CACHE_NAME });
+              resolve(fallback || (await caches.match('/index.html', { cacheName: CACHE_NAME })) || new Response('Offline', { status: 503 }));
               return;
             }
             resolve(new Response('', { status: 504 }));
@@ -160,14 +160,14 @@ self.addEventListener('fetch', (event) => {
             if (!settled) {
               settled = true;
               clearTimeout(timer);
-              const cached = await caches.match(request, { ignoreSearch: true });
+              const cached = await caches.match(request, { cacheName: CACHE_NAME, ignoreSearch: true });
               if (cached) {
                 resolve(cached);
                 return;
               }
               if (request.mode === 'navigate' || request.destination === 'document') {
-                const fallback = await caches.match('/');
-                resolve(fallback || (await caches.match('/index.html')) || new Response('Offline', { status: 503 }));
+                const fallback = await caches.match('/', { cacheName: CACHE_NAME });
+                resolve(fallback || (await caches.match('/index.html', { cacheName: CACHE_NAME })) || new Response('Offline', { status: 503 }));
                 return;
               }
               resolve(new Response('', { status: 503 }));
@@ -180,7 +180,7 @@ self.addEventListener('fetch', (event) => {
 
   // Static Assets (CSS, JS, Fonts, Icons): Stale-While-Revalidate (Sub-millisecond load + background cache refresh)
   event.respondWith(
-    caches.match(request, { ignoreSearch: true }).then((cachedResponse) => {
+    caches.match(request, { cacheName: CACHE_NAME, ignoreSearch: true }).then((cachedResponse) => {
       const fetchPromise = fetch(request)
         .then((networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {

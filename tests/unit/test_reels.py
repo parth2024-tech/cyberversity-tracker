@@ -540,3 +540,6 @@ async def test_top_mode_pagination_across_multiple_pages():
             ids2 = {item["id"] for item in d2["items"]}
             assert len(ids1 | ids2) == 25
             assert ids1.isdisjoint(ids2)
+
+            r_over = await client.get("/api/reels?mode=top&cursor=501&limit=15")
+            assert r_over.status_code == 422

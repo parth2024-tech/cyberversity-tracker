@@ -466,7 +466,7 @@ def _select_balanced_top_cards(
 async def get_reels_feed(
     request: Request,
     mode: str = Query("top", pattern="^(top|repos|research|watchlist|china|all)$"),
-    cursor: int = Query(0, ge=0),
+    cursor: int = Query(0, ge=0, le=500),
     limit: int = Query(15, ge=1, le=50),
 ) -> ReelsFeedResponse:
     """Fetch cursor-paginated, noise-filtered, category-balanced cards for the Reels deck."""
