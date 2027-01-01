@@ -11,10 +11,7 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <link rel="manifest" href="/manifest.json">
 
-  <!-- Typography -->
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <!-- Typography: System-first stack (zero external CDN dependency for offline PWA) -->
 
   <!-- Lucide Icons -->
   <script src="/js/vendor/lucide.min.js"></script>
@@ -231,6 +228,8 @@
       min-width: 0;
       max-height: calc(100dvh - var(--header-height) - var(--safe-top) - var(--safe-bottom) - 44px);
       overflow-y: auto;
+      -webkit-overflow-scrolling: touch;
+      overscroll-behavior-y: auto;
       scrollbar-width: thin;
       background: linear-gradient(165deg, rgba(16, 23, 41, 0.94) 0%, rgba(10, 15, 28, 0.97) 100%);
       border: 1px solid var(--border-strong);
@@ -745,13 +744,17 @@
     </div>
 
     <div class="topbar-right">
+      <div id="offline-pill" class="badge-chip badge-amber" hidden style="gap: 5px;">
+        <i data-lucide="wifi-off" class="w-3.5 h-3.5"></i>
+        <span>Offline</span>
+      </div>
       <div class="keyboard-hint">
         <span class="kbd">J</span>/<span class="kbd">K</span> Scroll · <span class="kbd">S</span> Vault · <span class="kbd">Enter</span> Deep Dive
       </div>
       <div class="deck-progress">
-        <span id="deck-current-idx" class="current">1</span>
+        <span id="deck-current-idx" class="current">0</span>
         <span>/</span>
-        <span id="deck-total-idx">15</span>
+        <span id="deck-total-idx">0</span>
       </div>
     </div>
   </header>
@@ -796,6 +799,6 @@
   </div>
 
   <!-- Deck Controller Script -->
-  <script src="/js/reels.js?v=8"></script>
+  <script src="/js/reels.js?v=9"></script>
 </body>
 </html>

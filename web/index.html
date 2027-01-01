@@ -5704,7 +5704,7 @@
 
       // ── Periodic tick loop ────────────────────────────────────────────
       function _tick() {
-        if (_enginePaused) return;
+        if (_enginePaused || (typeof navigator !== 'undefined' && navigator.onLine === false)) return;
 
         const now = performance.now();
         Object.keys(CHANNELS).forEach(ch => {
@@ -5756,6 +5756,16 @@
         // Page Lifecycle API (Chrome M68+)
         document.addEventListener('freeze',  _pause);
         document.addEventListener('resume',  _resume);
+
+        // Network connectivity recovery (24/7 zero-downtime)
+        window.addEventListener('offline', _pause);
+        window.addEventListener('online', () => {
+          Object.keys(CHANNELS).forEach(ch => {
+            _state[ch].failures = 0;
+            CHANNELS[ch].backoffMulti = 1;
+          });
+          _resume();
+        });
 
         _tickHandle = setInterval(_tick, TICK_MS);
         console.log('[DataSyncEngine] ✓ Reactive data-sync engine online.');

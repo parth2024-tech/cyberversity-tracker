@@ -23,10 +23,14 @@ const ReelsDeck = (() => {
   const dialogEl = document.getElementById('deep-dive-dialog');
   const dialogTitleEl = document.getElementById('dialog-title');
   const dialogContentEl = document.getElementById('dialog-content');
+  const offlinePillEl = document.getElementById('offline-pill');
 
   let toastTimer = null;
   let pendingDismiss = null;
   let snapListenerAttached = false;
+  let activeFetchController = null;
+  let loadGeneration = 0;
+  let hasLoadError = false;
 
   function escapeHtml(str) {
     if (str === null || str === undefined) return '';
@@ -126,10 +130,49 @@ const ReelsDeck = (() => {
 
   function saveDismissedIds() {
     try {
-      localStorage.setItem('reels_dismissed_ids', JSON.stringify([...state.dismissedIds]));
+      const ids = [...state.dismissedIds];
+      if (ids.length > 500) {
+        const trimmed = ids.slice(ids.length - 500);
+        state.dismissedIds = new Set(trimmed);
+        localStorage.setItem('reels_dismissed_ids', JSON.stringify(trimmed));
+      } else {
+        localStorage.setItem('reels_dismissed_ids', JSON.stringify(ids));
+      }
     } catch (e) {
       console.warn('Could not save dismissed IDs:', e);
     }
+  }
+
+  function updateOfflineIndicator() {
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (offlinePillEl) {
+      offlinePillEl.hidden = !isOffline;
+    }
+  }
+
+  function renderErrorCard(message) {
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    const title = isOffline ? 'Offline Mode' : 'Connection Interrupted';
+    const detail = isOffline
+      ? 'You are currently offline and no cached cards are available for this filter.'
+      : (message || 'Could not reach the intelligence feed.');
+    return `
+      <section class="reel-card" id="error-deck-card" aria-label="Feed Error">
+        <div class="end-card-box">
+          <div style="width: 48px; height: 48px; border-radius: 50%; background: rgba(245, 158, 11, 0.15); border: 1px solid var(--amber); display: flex; align-items: center; justify-content: center;">
+            <i data-lucide="wifi-off" class="w-6 h-6" style="color: var(--amber);"></i>
+          </div>
+          <h2 style="font-size: 20px; font-weight: 800; margin: 0; color: #fff;">${escapeHtml(title)}</h2>
+          <p style="font-size: 13px; color: #94a3b8; margin: 0; line-height: 1.5;">
+            ${escapeHtml(detail)}
+          </p>
+          <button type="button" class="load-more-btn" data-action="retry-load">
+            <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            <span>Retry Feed</span>
+          </button>
+        </div>
+      </section>
+    `;
   }
 
   function reindexRenderedCards() {
@@ -322,15 +365,27 @@ const ReelsDeck = (() => {
     `;
   }
 
-  async function loadBatch(reset = false) {
-    if (state.isLoading) return;
+  async function loadBatch(reset = false, emptyPagesCount = 0) {
+    if (reset) {
+      if (activeFetchController) {
+        activeFetchController.abort();
+        activeFetchController = null;
+      }
+      loadGeneration += 1;
+    } else if (state.isLoading) {
+      return;
+    }
+
+    const myGen = loadGeneration;
     state.isLoading = true;
+    hasLoadError = false;
 
     if (reset) {
       flushPendingDismiss({ keepalive: false });
       state.cursor = 0;
       state.items = [];
       state.currentIndex = 0;
+      updateProgressCounter();
       scroller.innerHTML = `
         <div class="reel-card">
           <div class="end-card-box">
@@ -342,13 +397,19 @@ const ReelsDeck = (() => {
       if (window.lucide) lucide.createIcons();
     }
 
+    const controller = new AbortController();
+    activeFetchController = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 10000);
+
     try {
       const resp = await fetch(
         `/api/reels?mode=${encodeURIComponent(state.mode)}&cursor=${state.cursor}&limit=15`,
-        { cache: 'no-cache' }
+        { cache: 'no-cache', signal: controller.signal }
       );
       if (!resp.ok) throw new Error(`HTTP error ${resp.status}`);
       const data = await resp.json();
+
+      if (myGen !== loadGeneration) return;
 
       const existingIds = new Set(state.items.map((c) => c.id));
       if (pendingDismiss) existingIds.add(pendingDismiss.entryId);
@@ -363,7 +424,7 @@ const ReelsDeck = (() => {
       if (reset) {
         state.items = newCards;
         const cardsHtml = newCards.map((c, i) => renderCard(c, i)).join('');
-        const endHtml = !state.hasMore || newCards.length === 0 ? renderEndCard() : '';
+        const endHtml = !state.hasMore || (newCards.length === 0 && !state.hasMore) ? renderEndCard() : '';
         scroller.innerHTML = cardsHtml + endHtml;
         scroller.scrollTo({ top: 0, behavior: 'instant' });
       } else {
@@ -382,16 +443,35 @@ const ReelsDeck = (() => {
       setupObserver();
       if (window.lucide) lucide.createIcons();
 
-      if (reset && state.items.length < 5 && state.hasMore) {
+      const nextEmptyCount = newCards.length === 0 ? emptyPagesCount + 1 : 0;
+      if (state.items.length < 5 && state.hasMore && nextEmptyCount < 3) {
         state.isLoading = false;
-        await loadBatch(false);
+        await loadBatch(false, nextEmptyCount);
         return;
       }
+      if (state.items.length === 0 && !document.getElementById('end-deck-card')) {
+        scroller.innerHTML = renderEndCard();
+        if (window.lucide) lucide.createIcons();
+      }
     } catch (err) {
+      if (myGen !== loadGeneration) return;
+      hasLoadError = true;
+      const errMsg = err && err.name === 'AbortError' ? 'Request timed out' : (err && err.message ? err.message : 'Network error');
       console.error('Failed to load reels batch:', err);
-      showToast('Error loading reels: ' + err.message);
+      if (reset) {
+        scroller.innerHTML = renderErrorCard(errMsg);
+        updateProgressCounter();
+        if (window.lucide) lucide.createIcons();
+      }
+      showToast('Error loading reels: ' + errMsg);
     } finally {
-      state.isLoading = false;
+      clearTimeout(timeoutId);
+      if (activeFetchController === controller) {
+        activeFetchController = null;
+      }
+      if (myGen === loadGeneration) {
+        state.isLoading = false;
+      }
     }
   }
 
@@ -434,8 +514,16 @@ const ReelsDeck = (() => {
     } catch (err) {
       console.error('Vault toggle failed:', err);
       showToast('Failed to save to vault: ' + err.message);
-      if (card) card.is_saved = !nextSavedState;
-      if (btn) btn.classList.toggle('saved', !nextSavedState);
+      const revertedState = !nextSavedState;
+      if (card) card.is_saved = revertedState;
+      if (btn) {
+        btn.classList.toggle('saved', revertedState);
+        btn.title = revertedState ? 'Remove from Vault' : 'Save to Vault';
+        const label = btn.nextElementSibling;
+        if (label) label.textContent = revertedState ? 'Vaulted' : 'Save';
+        btn.innerHTML = `<i data-lucide="${revertedState ? 'bookmark-check' : 'bookmark'}" class="w-5 h-5"></i>`;
+        if (window.lucide) lucide.createIcons();
+      }
     }
   }
 
@@ -455,9 +543,15 @@ const ReelsDeck = (() => {
     fetch(`/api/reels/${encodeURIComponent(entryId)}/dismiss`, {
       method: 'POST',
       keepalive,
-    }).catch((err) => {
-      console.warn('Backend dismissal record deferred:', err);
-    });
+    })
+      .then((resp) => {
+        if (!resp.ok) {
+          console.warn(`Backend dismissal returned HTTP ${resp.status}; kept locally dismissed.`);
+        }
+      })
+      .catch((err) => {
+        console.warn('Backend dismissal record deferred:', err);
+      });
   }
 
   function undoPendingDismiss() {
@@ -547,8 +641,12 @@ const ReelsDeck = (() => {
     if (window.lucide) lucide.createIcons();
     dialogEl.showModal();
 
+    const diveController = new AbortController();
+    const diveTimeout = setTimeout(() => diveController.abort(), 10000);
     try {
-      const resp = await fetch(`/api/entries/${encodeURIComponent(entryId)}`);
+      const resp = await fetch(`/api/entries/${encodeURIComponent(entryId)}`, {
+        signal: diveController.signal,
+      });
       if (!resp.ok) throw new Error(`HTTP error ${resp.status}`);
       const entry = await resp.json();
 
@@ -616,11 +714,14 @@ const ReelsDeck = (() => {
       `;
       if (window.lucide) lucide.createIcons();
     } catch (err) {
+      const msg = err && err.name === 'AbortError' ? 'Request timed out' : (err && err.message ? err.message : 'Network error');
       dialogContentEl.innerHTML = `
         <div style="color:var(--rose); font-size:13px; font-family:var(--font-mono);">
-          Failed to load deep technical dossier: ${escapeHtml(err.message)}
+          Failed to load deep technical dossier: ${escapeHtml(msg)}
         </div>
       `;
+    } finally {
+      clearTimeout(diveTimeout);
     }
   }
 
@@ -736,14 +837,35 @@ const ReelsDeck = (() => {
       } else if (action === 'set-mode') {
         const mode = btn.getAttribute('data-mode');
         if (mode) setMode(mode);
+      } else if (action === 'retry-load') {
+        loadBatch(true);
       }
     };
     if (scroller) scroller.addEventListener('click', handleActionClick);
     if (dialogContentEl) dialogContentEl.addEventListener('click', handleActionClick);
   }
 
+  function registerServiceWorker() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' })
+        .catch((err) => console.warn('[PWA] Service Worker registration failed:', err));
+    }
+  }
+
   function init() {
     loadDismissedIds();
+    updateOfflineIndicator();
+    window.addEventListener('offline', () => {
+      updateOfflineIndicator();
+      showToast('Offline mode — showing cached intelligence');
+    });
+    window.addEventListener('online', () => {
+      updateOfflineIndicator();
+      if (hasLoadError || state.items.length === 0) {
+        loadBatch(true);
+      }
+    });
+    registerServiceWorker();
     setupDelegatedActions();
     setupKeyboardNavigation();
     loadBatch(true);

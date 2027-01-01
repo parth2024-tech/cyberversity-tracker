@@ -6,8 +6,26 @@
 
 var _wsReconnectDelay = 3000; // starts at 3s, doubles up to 30s max
 var _wsReconnectTimer = null;
+var _wsLifecycleBound = false;
 var ws = null;
 window.ws = ws;
+
+function _ensureWsLifecycleListeners() {
+  if (_wsLifecycleBound) return;
+  _wsLifecycleBound = true;
+  window.addEventListener('online', () => {
+    if (!ws || ws.readyState === WebSocket.CLOSED) {
+      _wsReconnectDelay = 3000;
+      initWebSocket();
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && navigator.onLine !== false && (!ws || ws.readyState === WebSocket.CLOSED)) {
+      _wsReconnectDelay = 3000;
+      initWebSocket();
+    }
+  });
+}
 
 // Pending new stories tracking
 var pendingNewEntries = [];
@@ -17,6 +35,7 @@ var rocketStreamActive = false;
 window.rocketStreamActive = rocketStreamActive;
 
 function initWebSocket() {
+  _ensureWsLifecycleListeners();
   // Prevent duplicate reconnect timers
   if (_wsReconnectTimer) { clearTimeout(_wsReconnectTimer); _wsReconnectTimer = null; }
 
@@ -59,7 +78,8 @@ function initWebSocket() {
   ws.onclose = () => {
     if (window._pingInterval) clearInterval(window._pingInterval);
     const statusEl = document.getElementById('connection-status');
-    if (statusEl) statusEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse"></span> WS:<span class="text-rose-400 ml-0.5">RECONNECTING</span>`;
+    if (statusEl) statusEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-rose-400 animate-pulse"></span> WS:<span class="text-rose-400 ml-0.5">${navigator.onLine === false ? 'OFFLINE' : 'RECONNECTING'}</span>`;
+    if (navigator.onLine === false) return;
     // Exponential backoff: 3s → 6s → 12s → 30s max
     _wsReconnectTimer = setTimeout(() => {
       _wsReconnectDelay = Math.min(_wsReconnectDelay * 2, 30000);
