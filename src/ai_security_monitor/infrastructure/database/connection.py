@@ -3,6 +3,7 @@ Database connection and session management.
 Async SQLAlchemy with SQLite (aiosqlite) for zero-cost deployment.
 """
 
+import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -17,6 +18,8 @@ from sqlalchemy.ext.asyncio import (
 from sqlalchemy.pool import NullPool
 
 from ai_security_monitor.config.settings import settings
+
+logger = logging.getLogger(__name__)
 
 
 def _ensure_seed_database(db_path: str) -> None:
@@ -306,7 +309,12 @@ class DatabaseManager:
             return False
 
     async def init_db(self) -> None:
-        """Initialize database - create tables if they don't exist."""
+        """Initialize database tables, FTS5 full-text index, and sqlite-vec index.
+
+        Fresh/in-memory DBs get the full schema from `Base.metadata.create_all`.
+        Existing persistent DBs rely on Alembic migrations (`alembic upgrade head`)
+        as the single authoritative schema evolution source.
+        """
         db_path = None
         if self.url.startswith("sqlite"):
             db_path = (
@@ -320,159 +328,19 @@ class DatabaseManager:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
 
-        # Ensure soft-delete columns exist on pre-existing databases
         if self.url.startswith("sqlite"):
-            try:
-                async with self.engine.begin() as conn:
-                    await conn.execute(
-                        text(
-                            "ALTER TABLE entries ADD COLUMN is_purged BOOLEAN DEFAULT 0"
-                        )
-                    )
-            except Exception:
-                pass
-            try:
-                async with self.engine.begin() as conn:
-                    await conn.execute(
-                        text("ALTER TABLE entries ADD COLUMN purged_at DATETIME")
-                    )
-            except Exception:
-                pass
-            try:
-                async with self.engine.begin() as conn:
-                    await conn.execute(
-                        text(
-                            "ALTER TABLE entries ADD COLUMN is_user_saved BOOLEAN DEFAULT 0"
-                        )
-                    )
-            except Exception:
-                pass
-
-            # Pillar 3 Telemetry Columns on llm_receipts
-            for col, col_type in [
-                ("execution_tier", "VARCHAR(30)"),
-                ("cache_read_input_tokens", "INTEGER DEFAULT 0"),
-                ("cache_creation_input_tokens", "INTEGER DEFAULT 0"),
-                ("estimated_cost_usd", "REAL DEFAULT 0.0"),
-                ("total_tokens", "INTEGER DEFAULT 0"),
-            ]:
-                try:
-                    async with self.engine.begin() as conn:
-                        await conn.execute(
-                            text(
-                                f"ALTER TABLE llm_receipts ADD COLUMN {col} {col_type}"
-                            )
-                        )
-                except Exception:
-                    pass
-
-            # Decision Brief column on entry_analysis and entry_analyses
-            for tbl in ("entry_analysis", "entry_analyses"):
-                try:
-                    async with self.engine.begin() as conn:
-                        await conn.execute(
-                            text(f"ALTER TABLE {tbl} ADD COLUMN decision_brief JSON")
-                        )
-                except Exception:
-                    pass
-
-            # Source auto-quarantine metadata columns
-            for col, col_type in [
-                ("is_quarantined", "BOOLEAN DEFAULT 0"),
-                ("consecutive_failures", "INTEGER DEFAULT 0"),
-                ("quarantined_at", "DATETIME"),
-                ("quarantine_reason", "TEXT"),
-            ]:
-                try:
-                    async with self.engine.begin() as conn:
-                        await conn.execute(
-                            text(f"ALTER TABLE sources ADD COLUMN {col} {col_type}")
-                        )
-                except Exception:
-                    pass
-
-            # Pillar 4: AI Entity & Benchmark Knowledge Graph Table
-            try:
-                async with self.engine.begin() as conn:
-                    await conn.execute(
-                        text(
-                            "CREATE TABLE IF NOT EXISTS entry_entities ("
-                            "id VARCHAR(36) PRIMARY KEY, "
-                            "entry_id VARCHAR(36) NOT NULL REFERENCES entries(id) ON DELETE CASCADE, "
-                            "entity_type VARCHAR(32) NOT NULL, "
-                            "name VARCHAR(128) NOT NULL, "
-                            "display_name VARCHAR(128) NOT NULL, "
-                            "metric_value VARCHAR(64), "
-                            "context TEXT, "
-                            "confidence FLOAT DEFAULT 1.0, "
-                            "created_at DATETIME NOT NULL"
-                            ")"
-                        )
-                    )
-                    await conn.execute(
-                        text(
-                            "CREATE INDEX IF NOT EXISTS ix_entry_entities_entry_id "
-                            "ON entry_entities(entry_id)"
-                        )
-                    )
-                    await conn.execute(
-                        text(
-                            "CREATE INDEX IF NOT EXISTS ix_entry_entities_type_name "
-                            "ON entry_entities(entity_type, name)"
-                        )
-                    )
-                    await conn.execute(
-                        text(
-                            "CREATE INDEX IF NOT EXISTS ix_entry_entities_created_type "
-                            "ON entry_entities(created_at, entity_type)"
-                        )
-                    )
-            except Exception:
-                pass
-
-            # Audit and Replay Log: research_runs Table (Workstream A1)
-            try:
-                async with self.engine.begin() as conn:
-                    await conn.execute(
-                        text(
-                            "CREATE TABLE IF NOT EXISTS research_runs ("
-                            "id VARCHAR(36) PRIMARY KEY, "
-                            "query VARCHAR(512) NOT NULL, "
-                            "sources_count INTEGER DEFAULT 0, "
-                            "execution_steps JSON, "
-                            "cost_estimate FLOAT DEFAULT 0.0, "
-                            "coverage_score FLOAT DEFAULT 1.0, "
-                            "output_markdown TEXT NOT NULL, "
-                            "created_at DATETIME NOT NULL"
-                            ")"
-                        )
-                    )
-                    await conn.execute(
-                        text(
-                            "CREATE INDEX IF NOT EXISTS ix_research_runs_query "
-                            "ON research_runs(query)"
-                        )
-                    )
-                    await conn.execute(
-                        text(
-                            "CREATE INDEX IF NOT EXISTS ix_research_runs_created_at "
-                            "ON research_runs(created_at)"
-                        )
-                    )
-            except Exception:
-                pass
-
             # Zero-Daemon Search: SQLite FTS5 Full-Text Index with Technical Tokenizer (unicode61 tokenchars '.-_+#')
             try:
                 async with self.engine.begin() as conn:
-                    # Check if existing entries_fts lacks the technical tokenchars tokenizer
                     fts_sql_res = await conn.execute(
                         text("SELECT sql FROM sqlite_master WHERE name = 'entries_fts'")
                     )
                     fts_sql_row = fts_sql_res.fetchone()
                     needs_fts_rebuild = False
-                    if fts_sql_row and ("tokenchars" not in (fts_sql_row[0] or "") or "content=" in (fts_sql_row[0] or "")):
-                        # Drop legacy or external-content table to upgrade to standalone technical tokenizer
+                    if fts_sql_row and (
+                        "tokenchars" not in (fts_sql_row[0] or "")
+                        or "content=" in (fts_sql_row[0] or "")
+                    ):
                         await conn.execute(text("DROP TRIGGER IF EXISTS entries_ai"))
                         await conn.execute(text("DROP TRIGGER IF EXISTS entries_au"))
                         await conn.execute(text("DROP TRIGGER IF EXISTS entries_ad"))
@@ -487,7 +355,6 @@ class DatabaseManager:
                             ")"
                         )
                     )
-                    # Refresh triggers with idempotent duplicate-deletion on insert/replace
                     await conn.execute(text("DROP TRIGGER IF EXISTS entries_ai"))
                     await conn.execute(text("DROP TRIGGER IF EXISTS entries_au"))
                     await conn.execute(text("DROP TRIGGER IF EXISTS entries_ad"))
@@ -518,7 +385,6 @@ class DatabaseManager:
                             "END;"
                         )
                     )
-                    # BEFORE DELETE cascade triggers: Purge all child rows before parent FK constraint validation
                     await conn.execute(
                         text(
                             "CREATE TRIGGER IF NOT EXISTS analysis_cascade_bd BEFORE DELETE ON entry_analysis BEGIN "
@@ -541,14 +407,16 @@ class DatabaseManager:
                             "END;"
                         )
                     )
-                    # Backfill existing entries into FTS5 index if rebuild needed or FTS table is empty
                     fts_count_res = await conn.execute(
                         text("SELECT count(*) FROM entries_fts")
                     )
                     entries_count_res = await conn.execute(
                         text("SELECT count(*) FROM entries WHERE is_purged = 0")
                     )
-                    if needs_fts_rebuild or ((fts_count_res.scalar() or 0) == 0 and (entries_count_res.scalar() or 0) > 0):
+                    if needs_fts_rebuild or (
+                        (fts_count_res.scalar() or 0) == 0
+                        and (entries_count_res.scalar() or 0) > 0
+                    ):
                         await conn.execute(
                             text(
                                 "INSERT INTO entries_fts(entry_id, title, summary, category) "
@@ -556,9 +424,22 @@ class DatabaseManager:
                                 "WHERE is_purged = 0"
                             )
                         )
-                        await conn.execute(text("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')"))
-            except Exception:
-                pass
+                        await conn.execute(
+                            text("INSERT INTO entries_fts(entries_fts) VALUES('rebuild')")
+                        )
+            except Exception as exc:
+                err_msg = str(exc).lower()
+                if "already exists" in err_msg:
+                    logger.debug("FTS5 object already exists (benign): %s", exc)
+                elif "no such module" in err_msg:
+                    logger.warning("SQLite FTS5 extension unavailable: %s", exc)
+                else:
+                    logger.error(
+                        "FTS5 initialization failed (possible SQLite/FTS corruption): %s",
+                        exc,
+                        exc_info=True,
+                    )
+                    raise
 
             # Zero-Daemon Vector Memory: sqlite-vec vec0 Virtual Table (Pillar 1)
             try:
@@ -579,9 +460,21 @@ class DatabaseManager:
                             "END;"
                         )
                     )
-
-            except Exception:
-                pass
+            except Exception as exc:
+                err_msg = str(exc).lower()
+                if "no such module" in err_msg:
+                    logger.debug(
+                        "sqlite-vec extension unavailable; skipping entries_vec virtual table: %s",
+                        exc,
+                    )
+                elif "already exists" in err_msg:
+                    logger.debug("entries_vec already exists (benign): %s", exc)
+                else:
+                    logger.error(
+                        "sqlite-vec initialization failed: %s",
+                        exc,
+                        exc_info=True,
+                    )
 
     async def maintain_fts_and_storage(self) -> None:
         """Run FTS segment optimization, incremental vacuum, and PRAGMA optimize."""
@@ -589,20 +482,19 @@ class DatabaseManager:
             return
         async with self.engine.begin() as conn:
             try:
-                # Merge FTS5 b-tree index segments without full exclusive rebuild
                 await conn.execute(
                     text("INSERT INTO entries_fts(entries_fts) VALUES('optimize')")
                 )
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning("FTS5 segment optimize skipped: %s", exc)
             try:
                 await conn.execute(text("PRAGMA incremental_vacuum"))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("PRAGMA incremental_vacuum skipped: %s", exc)
             try:
                 await conn.execute(text("PRAGMA optimize"))
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("PRAGMA optimize skipped: %s", exc)
 
 
 # Global database manager instance

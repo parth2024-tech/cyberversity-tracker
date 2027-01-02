@@ -1,0 +1,1338 @@
+"""
+SQLAlchemy implementation of EntryRepository.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import builtins
+import json
+import logging
+import math
+import re
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import and_, case, desc, false, func, or_, select, text
+from sqlalchemy import delete as sa_delete
+from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
+from sqlalchemy.sql import Select
+
+from ai_security_monitor.domain.entities import (
+    AIEntity,
+    Analysis,
+    AnalysisModel,
+    Category,
+    EntityType,
+    Entry,
+)
+from ai_security_monitor.domain.exceptions import (
+    DuplicateEntryError,
+    EntityNotFoundError,
+)
+from ai_security_monitor.domain.repositories import (
+    EntryFilters,
+    EntryRepository,
+    PaginationParams,
+)
+from ai_security_monitor.infrastructure.database.models import (
+    AnalysisEvidenceModel,
+    AnalysisOutcomeModel,
+    CouncilReviewModel,
+    DocumentModel,
+    EntryEntityModel,
+    EntryModel,
+    IngestionTrustAuditModel,
+    ReceiptModel,
+    SourceModel,
+)
+from ai_security_monitor.infrastructure.database.models import (
+    AnalysisModel as AnalysisModelDB,
+)
+from ai_security_monitor.infrastructure.database.repositories._shared import (
+    _normalize_utc_dt,
+    _str_to_uuid,
+    _uuid_to_str,
+    json_any_bool_true_clause,
+    json_bool_true_clause,
+    json_not_vaulted_clause,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class SQLAlchemyEntryRepository(EntryRepository):
+    """SQLAlchemy implementation of EntryRepository."""
+
+    def __init__(self, session: AsyncSession):
+        self._session = session
+
+    async def add(self, entry: Entry) -> Entry:
+        existing = await self.get_by_content_hash(entry.content_hash)
+        if existing:
+            raise DuplicateEntryError(entry.content_hash)
+
+        model = EntryModel(
+            id=_uuid_to_str(entry.id),
+            source_id=_uuid_to_str(entry.source_id),
+            title=entry.title,
+            url=entry.url,
+            content_hash=entry.content_hash,
+            summary=entry.summary,
+            published_at=_normalize_utc_dt(entry.published_at) or datetime.now(UTC),
+            fetched_at=_normalize_utc_dt(entry.fetched_at) or datetime.now(UTC),
+            first_seen_at=(
+                _normalize_utc_dt(entry.first_seen_at)
+                or _normalize_utc_dt(entry.fetched_at)
+                or datetime.now(UTC)
+            ),
+            category=entry.category.value,
+            tags=entry.tags,
+            extra_metadata=entry.metadata,
+            created_at=entry.created_at,
+            updated_at=entry.updated_at,
+            is_purged=entry.is_purged,
+            purged_at=entry.purged_at,
+            is_user_saved=entry.is_user_saved,
+        )
+        self._session.add(model)
+        try:
+            await self._session.flush()
+        except IntegrityError as exc:
+            raise DuplicateEntryError(entry.content_hash) from exc
+        return self._model_to_entity(model)
+
+    async def get(self, entry_id: UUID, include_purged: bool = False) -> Entry | None:
+        stmt = (
+            select(EntryModel)
+            .options(selectinload(EntryModel.analysis))
+            .where(EntryModel.id == _uuid_to_str(entry_id))
+        )
+        if not include_purged:
+            stmt = stmt.where(EntryModel.is_purged.is_(False))
+        result = await self._session.execute(stmt)
+        model = result.scalar_one_or_none()
+        return self._model_to_entity(model) if model else None
+
+    async def get_by_content_hash(self, content_hash: str) -> Entry | None:
+        stmt = select(EntryModel).where(EntryModel.content_hash == content_hash)
+        result = await self._session.execute(stmt)
+        model = result.scalar_one_or_none()
+        return self._model_to_entity(model) if model else None
+
+    async def get_existing_hashes(self, hashes: list[str]) -> set[str]:
+        if not hashes:
+            return set()
+        stmt = select(EntryModel.content_hash).where(
+            EntryModel.content_hash.in_(hashes)
+        )
+        result = await self._session.execute(stmt)
+        return set(result.scalars().all())
+
+    async def list(
+        self,
+        filters: EntryFilters | None = None,
+        pagination: PaginationParams | None = None,
+    ) -> list[Entry]:
+        stmt = select(EntryModel).options(selectinload(EntryModel.analysis))
+
+        analysis_joined = False
+        if filters:
+            stmt, analysis_joined = self._apply_filters(stmt, filters)
+        else:
+            stmt = stmt.where(EntryModel.is_purged.is_(False))
+
+        effective_pub_expr = case(
+            (EntryModel.published_at.is_(None), EntryModel.first_seen_at),
+            (EntryModel.first_seen_at.is_(None), EntryModel.published_at),
+            (
+                EntryModel.published_at < EntryModel.first_seen_at,
+                EntryModel.published_at,
+            ),
+            else_=EntryModel.first_seen_at,
+        )
+
+        if filters and filters.sort_by == "velocity":
+            if not analysis_joined:
+                stmt = stmt.outerjoin(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+            stmt = stmt.order_by(
+                desc(AnalysisModelDB.threat_velocity),
+                desc(effective_pub_expr),
+                desc(EntryModel.fetched_at),
+            )
+        elif filters and filters.sort_by == "top":
+            # Top news blends recency and impact: newest dispatches lead (clamped by first_seen_at)
+            if not analysis_joined:
+                stmt = stmt.outerjoin(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+            stmt = stmt.order_by(
+                desc(effective_pub_expr),
+                desc(AnalysisModelDB.threat_velocity),
+                desc(EntryModel.fetched_at),
+            )
+        elif filters and filters.sort_by == "blast":
+            if not analysis_joined:
+                stmt = stmt.outerjoin(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+            stmt = stmt.order_by(
+                desc(AnalysisModelDB.blast_radius_score),
+                desc(effective_pub_expr),
+                desc(EntryModel.fetched_at),
+            )
+        elif filters and filters.sort_by == "severity":
+            if not analysis_joined:
+                stmt = stmt.outerjoin(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+            stmt = stmt.order_by(
+                desc(AnalysisModelDB.severity_index),
+                desc(effective_pub_expr),
+                desc(EntryModel.fetched_at),
+            )
+        elif filters and filters.sort_by == "published":
+            stmt = stmt.order_by(
+                desc(effective_pub_expr), desc(EntryModel.fetched_at)
+            )
+        else:
+            # Default "newest": order by MIN(published_at, first_seen_at) DESC so future-dated items cannot pin slot #1
+            stmt = stmt.order_by(
+                desc(effective_pub_expr), desc(EntryModel.fetched_at)
+            )
+
+        if pagination:
+            stmt = stmt.limit(pagination.limit).offset(pagination.offset)
+
+        result = await self._session.execute(stmt)
+        models = result.scalars().all()
+        return [self._model_to_entity(m) for m in models]
+
+    async def count(self, filters: EntryFilters | None = None) -> int:
+        stmt = select(func.count(EntryModel.id))
+
+        if filters:
+            stmt, _ = self._apply_filters(stmt, filters)
+        else:
+            stmt = stmt.where(EntryModel.is_purged.is_(False))
+
+        result = await self._session.execute(stmt)
+        return result.scalar() or 0
+
+    async def count_by_source(self, source_id: UUID | str) -> int:
+        """Count active (non-purged) entries stored for a specific source."""
+        s_id = str(source_id)
+        stmt = select(func.count(EntryModel.id)).where(
+            and_(EntryModel.source_id == s_id, EntryModel.is_purged.is_(False))
+        )
+        res = await self._session.execute(stmt)
+        return int(res.scalar() or 0)
+
+    async def search_fts(self, query: str, limit: int = 50) -> builtins.list[Entry]:
+        """Sub-millisecond BM25 full-text search using SQLite FTS5 table."""
+        raw_tokens = re.findall(r"[\w\.\-\+\#]+", query)
+        tokens = [t.strip('"\';') for t in raw_tokens if len(t.strip('"\';')) > 0]
+        if not tokens:
+            return []
+        quoted_terms = []
+        for t in tokens:
+            escaped_t = t.replace('"', '""')
+            clean_t = escaped_t.rstrip(".")
+            if clean_t:
+                quoted_terms.append(f'"{clean_t}"*')
+            else:
+                quoted_terms.append(f'"{escaped_t}"*')
+        safe_q = " ".join(quoted_terms)
+
+        try:
+            sql = text(
+                "SELECT entry_id, bm25(entries_fts) as rank "
+                "FROM entries_fts WHERE entries_fts MATCH :query "
+                "ORDER BY rank ASC LIMIT :limit"
+            )
+            result = await self._session.execute(sql, {"query": safe_q, "limit": limit})
+            rows = result.fetchall()
+            if not rows:
+                return []
+
+            entry_ids = [r[0] for r in rows]
+            stmt = select(EntryModel).where(
+                EntryModel.id.in_(entry_ids),
+                EntryModel.is_purged.is_(False),
+            )
+            models_result = await self._session.execute(stmt)
+            models_by_id = {m.id: m for m in models_result.scalars().all()}
+            ordered = [models_by_id[eid] for eid in entry_ids if eid in models_by_id]
+            return [self._model_to_entity(m) for m in ordered]
+        except Exception:
+            token_clauses = [
+                or_(
+                    EntryModel.title.ilike(f"%{t}%"),
+                    EntryModel.summary.ilike(f"%{t}%"),
+                )
+                for t in tokens[:6]
+            ]
+            stmt = (
+                select(EntryModel)
+                .where(and_(*token_clauses), EntryModel.is_purged.is_(False))
+                .order_by(desc(EntryModel.published_at))
+                .limit(limit)
+            )
+            models_res = await self._session.execute(stmt)
+            return [self._model_to_entity(m) for m in models_res.scalars().all()]
+
+    async def search_hybrid(
+        self,
+        query: str,
+        limit: int = 50,
+        offset: int = 0,
+        category: Category | str | None = None,
+        categories: builtins.list[Category] | builtins.list[str] | None = None,
+        since: datetime | None = None,
+        region: str | None = None,
+        country: str | None = None,
+        max_age_days: int | None = None,
+        max_freshness_days: int | None = None,
+    ) -> builtins.list[Entry]:
+        """Hybrid search combining SQLite FTS5 lexical BM25 and vector semantic search with Intent-Weighted RRF."""
+
+        def _to_category(cat: Category | str | None) -> Category | None:
+            if isinstance(cat, Category):
+                return cat
+            if isinstance(cat, str):
+                try:
+                    return Category(cat)
+                except (ValueError, KeyError):
+                    return None
+            return None
+
+        cat_filter = _to_category(category)
+        cats_filter = [_to_category(c) for c in categories] if categories else None
+        valid_cats = [c for c in cats_filter if c is not None] if cats_filter else None
+
+        effective_max_age = max_age_days if max_age_days is not None else max_freshness_days
+
+        if not query or not query.strip():
+            return await self.list(
+                filters=EntryFilters(
+                    category=cat_filter,
+                    categories=valid_cats,
+                    since=since,
+                    region=region,
+                    country=country,
+                ),
+                pagination=PaginationParams(limit=limit, offset=offset),
+            )
+
+        clean_query = query.strip()
+        is_technical = bool(
+            re.search(
+                r"(\bv\d+\.\d+|\b[a-zA-Z0-9_\-\.]{2,}\.cpp|\b(vllm|sglang|ollama|llama|qwen|deepseek|mistral|triton|cuda|onnx|gguf|awq)\b|[#\+\-_\.])",
+                clean_query,
+                re.IGNORECASE,
+            )
+        )
+
+        cutoff = (
+            datetime.now(UTC) - timedelta(days=effective_max_age)
+            if effective_max_age is not None
+            else None
+        )
+        cutoff_naive = cutoff.replace(tzinfo=None) if cutoff else None
+
+        since_aware = (
+            since
+            if (since and since.tzinfo is not None)
+            else (since.replace(tzinfo=UTC) if since else None)
+        )
+        since_naive = since.replace(tzinfo=None) if since else None
+
+        def _passes_filters(e: Entry) -> bool:
+            if getattr(e, "is_purged", False):
+                return False
+            if not e.published_at:
+                return False
+
+            e_pub = e.published_at
+            if cutoff and cutoff_naive:
+                if e_pub.tzinfo is None:
+                    if e_pub < cutoff_naive:
+                        return False
+                else:
+                    if e_pub < cutoff:
+                        return False
+
+            if since:
+                if e_pub.tzinfo is None:
+                    if since_naive and e_pub < since_naive:
+                        return False
+                else:
+                    if since_aware and e_pub < since_aware:
+                        return False
+
+            if category:
+                cat_val = category.value if hasattr(category, "value") else str(category)
+                e_cat_val = (
+                    e.category.value if hasattr(e.category, "value") else str(e.category)
+                )
+                if e_cat_val != cat_val:
+                    return False
+
+            if categories:
+                cat_vals = {
+                    c.value if hasattr(c, "value") else str(c) for c in categories
+                }
+                e_cat_val = (
+                    e.category.value if hasattr(e.category, "value") else str(e.category)
+                )
+                if e_cat_val not in cat_vals:
+                    return False
+
+            meta = e.metadata or {}
+            if region and region != "all":
+                if meta.get("region") != region:
+                    return False
+            if country and country != "all":
+                if meta.get("country") != country:
+                    return False
+            return True
+
+        candidate_map: dict[UUID, Entry] = {}
+        ranked_fts: list[UUID] = []
+        ranked_sem: list[UUID] = []
+
+        from ai_security_monitor.infrastructure.analyzers.embedding_service import (
+            embedding_service,
+        )
+
+        query_vec: list[float] | None = await asyncio.to_thread(
+            embedding_service.embed_text, clean_query
+        )
+
+        try:
+            fts_fetch_limit = max((limit + offset) * 3, 60)
+            fts_results = await self.search_fts(clean_query, limit=fts_fetch_limit)
+            for fts_e in fts_results:
+                if _passes_filters(fts_e):
+                    if fts_e.id not in candidate_map:
+                        candidate_map[fts_e.id] = fts_e
+                    if fts_e.id not in ranked_fts:
+                        ranked_fts.append(fts_e.id)
+        except Exception as fts_err:
+            logger.debug("search_fts error in search_hybrid: %s", fts_err)
+
+        if query_vec:
+            try:
+                vec_json = json.dumps(query_vec)
+                knn_sql = text(
+                    "SELECT entry_id, distance FROM entries_vec "
+                    "WHERE embedding MATCH :vec "
+                    "ORDER BY distance LIMIT :k"
+                )
+                knn_limit = max((limit + offset) * 3, 60)
+                res = await self._session.execute(
+                    knn_sql, {"vec": vec_json, "k": knn_limit}
+                )
+                rows = res.fetchall()
+                ordered_ids: list[UUID] = []
+                missing_ids: list[UUID] = []
+                for row in rows:
+                    try:
+                        eid = UUID(hex=str(row[0]).replace("-", ""))
+                        ordered_ids.append(eid)
+                        if eid not in candidate_map:
+                            missing_ids.append(eid)
+                    except Exception:
+                        continue
+
+                if missing_ids:
+                    batch_stmt = select(EntryModel).where(
+                        EntryModel.id.in_([str(mid) for mid in missing_ids]),
+                        EntryModel.is_purged.is_(False),
+                    )
+                    batch_res = await self._session.execute(batch_stmt)
+                    for m in batch_res.scalars().all():
+                        ent = self._model_to_entity(m)
+                        candidate_map[ent.id] = ent
+
+                for eid in ordered_ids:
+                    cand_entry = candidate_map.get(eid)
+                    if (
+                        cand_entry
+                        and _passes_filters(cand_entry)
+                        and eid not in ranked_sem
+                    ):
+                        ranked_sem.append(eid)
+            except Exception as vec_err:
+                logger.debug("entries_vec KNN unavailable in search_hybrid: %s", vec_err)
+
+        if query_vec and len(ranked_sem) < max(limit, 10):
+            try:
+                recent_models_stmt = select(EntryModel).where(
+                    EntryModel.is_purged.is_(False)
+                )
+                if cutoff and cutoff_naive:
+                    recent_models_stmt = recent_models_stmt.where(
+                        or_(
+                            EntryModel.published_at >= cutoff,
+                            EntryModel.published_at >= cutoff_naive,
+                        )
+                    )
+                recent_models_stmt = recent_models_stmt.order_by(
+                    desc(EntryModel.published_at)
+                ).limit(60)
+
+                recent_res = await self._session.execute(recent_models_stmt)
+                recent_entries = [
+                    self._model_to_entity(m) for m in recent_res.scalars().all()
+                ]
+                fb_candidates = [
+                    re_e
+                    for re_e in recent_entries
+                    if _passes_filters(re_e) and re_e.id not in ranked_sem
+                ]
+                for re_e in fb_candidates:
+                    candidate_map[re_e.id] = re_e
+                fb_texts = [
+                    f"{re_e.title or ''} {re_e.summary or ''}".strip()
+                    for re_e in fb_candidates
+                ]
+                fb_vecs = await asyncio.to_thread(
+                    embedding_service.embed_batch, fb_texts
+                )
+                scored_fallbacks: list[tuple[float, Entry]] = []
+                for re_e, r_vec in zip(fb_candidates, fb_vecs, strict=True):
+                    if r_vec:
+                        sim = embedding_service.cosine_similarity(query_vec, r_vec)
+                        scored_fallbacks.append((sim, re_e))
+                scored_fallbacks.sort(key=lambda x: x[0], reverse=True)
+                for _, fb_entry in scored_fallbacks:
+                    if fb_entry.id not in ranked_sem:
+                        ranked_sem.append(fb_entry.id)
+            except Exception as fb_err:
+                logger.debug("Semantic fallback error in search_hybrid: %s", fb_err)
+
+        if not candidate_map:
+            effective_since = cutoff
+            if since is not None:
+                since_utc = (
+                    since if since.tzinfo is not None else since.replace(tzinfo=UTC)
+                )
+                effective_since = (
+                    max(since_utc, cutoff) if cutoff is not None else since_utc
+                )
+            return await self.list(
+                filters=EntryFilters(
+                    category=cat_filter,
+                    categories=valid_cats,
+                    since=effective_since,
+                    search=clean_query,
+                    region=region,
+                    country=country,
+                ),
+                pagination=PaginationParams(limit=limit, offset=offset),
+            )
+
+        w_fts = 0.75 if is_technical else 0.35
+        w_sem = 0.25 if is_technical else 0.65
+        floor_boost = 0.02 if is_technical else 0.0
+        k = 20
+
+        rrf_scores: dict[UUID, float] = {}
+        for rank_idx, eid in enumerate(ranked_fts, 1):
+            contrib = (w_fts / (k + rank_idx)) + floor_boost
+            rrf_scores[eid] = rrf_scores.get(eid, 0.0) + contrib
+
+        for rank_idx, eid in enumerate(ranked_sem, 1):
+            contrib = w_sem / (k + rank_idx)
+            rrf_scores[eid] = rrf_scores.get(eid, 0.0) + contrib
+
+        now_utc = datetime.now(UTC)
+        time_decay_lambda = 0.1
+
+        scored_candidates: list[tuple[float, Entry]] = []
+        for eid, entry in candidate_map.items():
+            base_score = rrf_scores.get(eid, 0.0)
+            if base_score > 0.0 and entry.published_at:
+                e_pub_aware = (
+                    entry.published_at
+                    if entry.published_at.tzinfo is not None
+                    else entry.published_at.replace(tzinfo=UTC)
+                )
+                delta_days = max(0.0, (now_utc - e_pub_aware).total_seconds() / 86400.0)
+                decay_boost = 1.0 + 0.15 * math.exp(-time_decay_lambda * delta_days)
+                final_score = base_score * decay_boost
+            else:
+                final_score = base_score
+            scored_candidates.append((final_score, entry))
+
+        scored_candidates.sort(key=lambda x: x[0], reverse=True)
+        return [item[1] for item in scored_candidates[offset : offset + limit]]
+
+    async def update(self, entry: Entry) -> Entry:
+        stmt = select(EntryModel).where(EntryModel.id == _uuid_to_str(entry.id))
+        result = await self._session.execute(stmt)
+        model = result.scalar_one_or_none()
+
+        if not model:
+            raise EntityNotFoundError("Entry", str(entry.id))
+
+        model.title = entry.title
+        model.url = entry.url
+        model.summary = entry.summary
+        model.tags = entry.tags
+        model.extra_metadata = entry.metadata
+        model.updated_at = datetime.now(UTC)
+
+        await self._session.flush()
+        return self._model_to_entity(model)
+
+    async def _execute_cascade_for_target(self, target: Any) -> None:
+        """Delete/nullify dependent rows for a target subquery or bounded ID list."""
+        analysis_subquery = (
+            select(AnalysisModelDB.id)
+            .where(AnalysisModelDB.entry_id.in_(target))
+            .scalar_subquery()
+        )
+        await self._session.execute(
+            sa_delete(AnalysisEvidenceModel)
+            .where(AnalysisEvidenceModel.analysis_id.in_(analysis_subquery))
+            .execution_options(synchronize_session=False)
+        )
+        await self._session.execute(
+            sa_delete(AnalysisOutcomeModel)
+            .where(AnalysisOutcomeModel.analysis_id.in_(analysis_subquery))
+            .execution_options(synchronize_session=False)
+        )
+        for model_cls in (
+            AnalysisModelDB,
+            EntryEntityModel,
+            CouncilReviewModel,
+            ReceiptModel,
+            IngestionTrustAuditModel,
+        ):
+            await self._session.execute(
+                sa_delete(model_cls)
+                .where(model_cls.entry_id.in_(target))
+                .execution_options(synchronize_session=False)
+            )
+        await self._session.execute(
+            sa_update(DocumentModel)
+            .where(DocumentModel.entry_id.in_(target))
+            .values(entry_id=None)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def _cascade_delete_dependencies(self, entry_ids_or_subquery: Any) -> None:
+        """Cascade delete dependent child rows in foreign-key order."""
+        if isinstance(entry_ids_or_subquery, Select) or hasattr(
+            entry_ids_or_subquery, "scalar_subquery"
+        ):
+            target_subq = (
+                entry_ids_or_subquery.scalar_subquery()
+                if hasattr(entry_ids_or_subquery, "scalar_subquery")
+                else entry_ids_or_subquery
+            )
+            await self._execute_cascade_for_target(target_subq)
+            return
+
+        id_list = list(entry_ids_or_subquery)
+        chunk_size = 500
+        for i in range(0, len(id_list), chunk_size):
+            await self._execute_cascade_for_target(id_list[i : i + chunk_size])
+
+    async def delete(self, entry_id: UUID, hard_delete: bool = True) -> bool:
+        entry_id_str = _uuid_to_str(entry_id)
+        stmt = select(EntryModel).where(EntryModel.id == entry_id_str)
+        result = await self._session.execute(stmt)
+        model = result.scalar_one_or_none()
+
+        if not model:
+            return False
+
+        if hard_delete:
+            await self._session.delete(model)
+        else:
+            await self._session.execute(
+                sa_update(EntryModel)
+                .where(EntryModel.id == entry_id_str)
+                .values(is_purged=True, purged_at=datetime.now(UTC))
+                .execution_options(synchronize_session=False)
+            )
+        self._session.expire_all()
+        return True
+
+    async def delete_entries_by_ids(
+        self, entry_ids: builtins.list[UUID], hard_delete: bool = True
+    ) -> int:
+        if not entry_ids:
+            return 0
+
+        id_strs = [_uuid_to_str(eid) for eid in entry_ids]
+        chunk_size = 500
+        total_affected = 0
+        for i in range(0, len(id_strs), chunk_size):
+            chunk = id_strs[i : i + chunk_size]
+            if hard_delete:
+                del_result = await self._session.execute(
+                    sa_delete(EntryModel)
+                    .where(EntryModel.id.in_(chunk))
+                    .execution_options(synchronize_session=False)
+                )
+                total_affected += getattr(del_result, "rowcount", 0) or 0
+            else:
+                upd_result = await self._session.execute(
+                    sa_update(EntryModel)
+                    .where(EntryModel.id.in_(chunk))
+                    .values(is_purged=True, purged_at=datetime.now(UTC))
+                    .execution_options(synchronize_session=False)
+                )
+                total_affected += getattr(upd_result, "rowcount", 0) or 0
+        self._session.expire_all()
+        return total_affected
+
+    async def get_unanalyzed(
+        self,
+        since: datetime | None = None,
+        limit: int = 50,
+    ) -> builtins.list[Entry]:
+        stmt = (
+            select(EntryModel)
+            .outerjoin(AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id)
+            .where(AnalysisModelDB.entry_id.is_(None))
+            .where(EntryModel.is_purged.is_(False))
+        )
+
+        if since:
+            stmt = stmt.where(EntryModel.published_at >= since)
+
+        stmt = stmt.order_by(desc(EntryModel.published_at)).limit(limit)
+
+        result = await self._session.execute(stmt)
+        models = result.scalars().all()
+        return [self._model_to_entity(m) for m in models]
+
+    def _build_purge_conditions(
+        self,
+        *,
+        older_than_days: int,
+        include_vaulted: bool,
+        categories: builtins.list[str] | None,
+    ) -> Any:
+        time_cond: Any
+        if older_than_days == 0:
+            time_cond = True
+        else:
+            cutoff = datetime.now(UTC) - timedelta(days=older_than_days)
+            cutoff_naive = cutoff.replace(tzinfo=None)
+            time_cond = or_(
+                EntryModel.published_at < cutoff,
+                EntryModel.published_at < cutoff_naive,
+                EntryModel.fetched_at < cutoff,
+                EntryModel.fetched_at < cutoff_naive,
+            )
+
+        conds: list[Any] = [EntryModel.is_purged.is_(False)]
+        if time_cond is not True:
+            conds.append(time_cond)
+        if categories:
+            conds.append(EntryModel.category.in_(categories))
+        if not include_vaulted:
+            conds.append(json_not_vaulted_clause(EntryModel.extra_metadata))
+        return and_(*conds)
+
+    async def purge_old_entries(
+        self,
+        older_than_days: int = 7,
+        hard_delete: bool = False,
+        include_vaulted: bool = False,
+        categories: builtins.list[str] | None = None,
+    ) -> int:
+        """Purge entries older than retention window."""
+        expired_cond = self._build_purge_conditions(
+            older_than_days=older_than_days,
+            include_vaulted=include_vaulted,
+            categories=categories,
+        )
+
+        if hard_delete:
+            del_result = await self._session.execute(
+                sa_delete(EntryModel)
+                .where(expired_cond)
+                .execution_options(synchronize_session=False)
+            )
+            self._session.expire_all()
+            return getattr(del_result, "rowcount", 0) or 0
+
+        soft_del_result = await self._session.execute(
+            sa_update(EntryModel)
+            .where(expired_cond)
+            .values(is_purged=True, purged_at=datetime.now(UTC))
+            .execution_options(synchronize_session=False)
+        )
+        self._session.expire_all()
+        return getattr(soft_del_result, "rowcount", 0) or 0
+
+    async def hard_delete_purged(self, grace_days: int = 30) -> int:
+        """Permanently remove entries that were soft-deleted beyond the grace window."""
+        cutoff = datetime.now(UTC) - timedelta(days=grace_days)
+        cutoff_naive = cutoff.replace(tzinfo=None)
+        hard_cond = and_(
+            EntryModel.is_purged.is_(True),
+            EntryModel.purged_at.is_not(None),
+            or_(
+                EntryModel.purged_at < cutoff,
+                EntryModel.purged_at < cutoff_naive,
+            ),
+        )
+        del_result = await self._session.execute(
+            sa_delete(EntryModel)
+            .where(hard_cond)
+            .execution_options(synchronize_session=False)
+        )
+        self._session.expire_all()
+        return getattr(del_result, "rowcount", 0) or 0
+
+    async def restore_entry(self, entry_id: UUID) -> bool:
+        """Restore a single soft-purged entry back to active visibility."""
+        result = await self._session.execute(
+            sa_update(EntryModel)
+            .where(EntryModel.id == _uuid_to_str(entry_id))
+            .values(is_purged=False, purged_at=None)
+            .execution_options(synchronize_session=False)
+        )
+        self._session.expire_all()
+        return bool(getattr(result, "rowcount", 0) > 0)
+
+    async def restore_purged_entries(self) -> int:
+        """Restore all soft-purged entries back to active visibility."""
+        result = await self._session.execute(
+            sa_update(EntryModel)
+            .where(EntryModel.is_purged.is_(True))
+            .values(is_purged=False, purged_at=None)
+            .execution_options(synchronize_session=False)
+        )
+        self._session.expire_all()
+        return getattr(result, "rowcount", 0) or 0
+
+    async def get_retention_counts(
+        self,
+        older_than_days: int = 7,
+        include_vaulted: bool = False,
+        categories: builtins.list[str] | None = None,
+    ) -> dict[str, int]:
+        """Get counts of active entries, candidate entries older than X days, and soft-purged entries."""
+        active_stmt = select(func.count(EntryModel.id)).where(
+            EntryModel.is_purged.is_(False)
+        )
+        if categories:
+            active_stmt = active_stmt.where(EntryModel.category.in_(categories))
+        active_res = await self._session.execute(active_stmt)
+        active_count = active_res.scalar() or 0
+
+        purged_stmt = select(func.count(EntryModel.id)).where(
+            EntryModel.is_purged.is_(True)
+        )
+        if categories:
+            purged_stmt = purged_stmt.where(EntryModel.category.in_(categories))
+        purged_res = await self._session.execute(purged_stmt)
+        purged_count = purged_res.scalar() or 0
+
+        candidates_cond = self._build_purge_conditions(
+            older_than_days=older_than_days,
+            include_vaulted=include_vaulted,
+            categories=categories,
+        )
+        candidates_stmt = select(func.count(EntryModel.id)).where(candidates_cond)
+        candidates_res = await self._session.execute(candidates_stmt)
+        candidates_count = candidates_res.scalar() or 0
+
+        vaulted_stmt = select(func.count(EntryModel.id)).where(
+            and_(
+                EntryModel.is_purged.is_(False),
+                json_any_bool_true_clause("entries.metadata_json"),
+            )
+        )
+        vaulted_res = await self._session.execute(vaulted_stmt)
+        vaulted_count = vaulted_res.scalar() or 0
+
+        return {
+            "active_count": active_count,
+            "purged_count": purged_count,
+            "candidates_count": candidates_count,
+            "vaulted_count": vaulted_count,
+            "older_than_days": older_than_days,
+            "include_vaulted": include_vaulted,
+        }
+
+    async def toggle_importance(
+        self,
+        entry_id: UUID,
+        is_important: bool | None = None,
+        reason: str | None = None,
+        is_user_action: bool = True,
+    ) -> Entry:
+        """Toggle or explicitly set an entry's vault/importance status atomically in SQL."""
+        now = datetime.now(UTC)
+        params: dict[str, Any] = {
+            "now_iso": now.isoformat(),
+            "reason": reason,
+            "defr": (
+                "Saved to Vault by User"
+                if is_user_action
+                else "Saved to Vault for In-Depth Analysis"
+            ),
+        }
+        ua = "1" if is_user_action else "0"
+        mc = "entries.metadata_json"
+        if is_important is None:
+            ns = (
+                f"CASE WHEN COALESCE(json_extract({mc},'$.is_important'),0) "
+                f"OR COALESCE(json_extract({mc},'$.is_saved'),0) THEN 0 ELSE 1 END"
+            )
+        else:
+            ns = "1" if is_important else "0"
+
+        def _removal(uuid_col: str, path: str) -> str:
+            return (
+                f"CASE WHEN json_extract({uuid_col},'{path}') = '' "
+                f"THEN json_remove({uuid_col},'{path}') ELSE {uuid_col} END"
+            )
+
+        bool_expr = "json(CASE WHEN ({ns})=1 THEN 'true' ELSE 'false' END)"
+
+        def _bool(e: str) -> str:
+            return bool_expr.format(ns=e)
+
+        meta_sql = (
+            "json_set("
+            f"COALESCE({mc},'{{}}'),"
+            f"'$.is_important', {_bool(ns)}, '$.is_saved', {_bool(ns)},"
+            f"'$.is_pinned', {_bool(ns)},"
+            f"'$.is_user_saved', json(CASE WHEN {ua}=1 THEN "
+            f"(CASE WHEN ({ns})=1 THEN 'true' ELSE 'false' END) "
+            f"ELSE (CASE WHEN COALESCE(json_extract({mc},'$.is_user_saved'), 0) "
+            f"IN (1, 'true') THEN 'true' ELSE 'false' END) END),"
+            f"'$.user_saved_at', CASE WHEN {ua}=1 AND ({ns})=1 THEN :now_iso "
+            f"WHEN {ua}=1 AND ({ns})=0 THEN '' "
+            f"ELSE COALESCE(json_extract({mc},'$.user_saved_at'),'') END,"
+            f"'$.saved_at', CASE WHEN ({ns})=1 THEN :now_iso ELSE '' END,"
+            f"'$.importance_reason', CASE WHEN ({ns})=1 THEN "
+            f"COALESCE(:reason, NULLIF(json_extract({mc},'$.importance_reason'), ''), :defr) "
+            f"ELSE COALESCE(json_extract({mc},'$.importance_reason'),'') END)"
+        )
+
+        flip = (
+            sa_update(EntryModel)
+            .where(EntryModel.id == _uuid_to_str(entry_id))
+            .values(
+                extra_metadata=text(meta_sql),
+                is_user_saved=text(
+                    f"CASE WHEN {ua}=1 THEN ({ns}) ELSE is_user_saved END"
+                ),
+                updated_at=now,
+            )
+            .returning(EntryModel)
+        )
+        res = await self._session.execute(flip, params)
+        model = res.scalar_one_or_none()
+        if not model:
+            raise EntityNotFoundError("Entry", str(entry_id))
+
+        for path in ("$.saved_at", "$.user_saved_at"):
+            await self._session.execute(
+                sa_update(EntryModel)
+                .where(EntryModel.id == _uuid_to_str(entry_id))
+                .values(extra_metadata=text(_removal("metadata_json", path)))
+            )
+        await self._session.refresh(model)
+        return self._model_to_entity(model)
+
+    async def save_user_notes(self, entry_id: UUID, notes: str) -> Entry:
+        """Attach user research, annotations, and analysis notes to an entry."""
+        stmt = (
+            select(EntryModel)
+            .options(selectinload(EntryModel.analysis))
+            .where(EntryModel.id == _uuid_to_str(entry_id))
+        )
+        result = await self._session.execute(stmt)
+        model = result.scalar_one_or_none()
+        if not model:
+            raise EntityNotFoundError("Entry", str(entry_id))
+
+        meta = dict(model.extra_metadata or {})
+        meta["user_notes"] = notes.strip()
+        meta["notes_updated_at"] = datetime.now(UTC).isoformat()
+        if not meta.get("is_important"):
+            meta["is_important"] = True
+            meta["is_saved"] = True
+            meta["saved_at"] = datetime.now(UTC).isoformat()
+            if not meta.get("importance_reason"):
+                meta["importance_reason"] = "User Technical Analysis Attached"
+
+        model.extra_metadata = meta
+        model.updated_at = datetime.now(UTC)
+        await self._session.flush()
+        return self._model_to_entity(model)
+
+    async def get_by_category(
+        self,
+        category: Category,
+        since: datetime | None = None,
+        limit: int = 50,
+    ) -> builtins.list[Entry]:
+        stmt = (
+            select(EntryModel)
+            .options(selectinload(EntryModel.analysis))
+            .where(EntryModel.category == category.value)
+            .where(EntryModel.is_purged.is_(False))
+        )
+
+        if since:
+            stmt = stmt.where(EntryModel.published_at >= since)
+
+        stmt = stmt.order_by(desc(EntryModel.published_at)).limit(limit)
+
+        result = await self._session.execute(stmt)
+        models = result.scalars().all()
+        return [self._model_to_entity(m) for m in models]
+
+    def _apply_filters(self, stmt, filters: EntryFilters):
+        if getattr(filters, "purged_only", False):
+            stmt = stmt.where(EntryModel.is_purged.is_(True))
+        else:
+            stmt = stmt.where(EntryModel.is_purged.is_(False))
+
+        if filters.category:
+            stmt = stmt.where(EntryModel.category == filters.category.value)
+        elif filters.categories:
+            stmt = stmt.where(
+                EntryModel.category.in_(
+                    [
+                        c.value if hasattr(c, "value") else str(c)
+                        for c in filters.categories
+                    ]
+                )
+            )
+
+        if filters.source_id:
+            stmt = stmt.where(EntryModel.source_id == _uuid_to_str(filters.source_id))
+
+        if filters.since:
+            stmt = stmt.where(EntryModel.published_at >= filters.since)
+
+        if filters.until:
+            stmt = stmt.where(EntryModel.published_at <= filters.until)
+
+        if filters.search:
+            search_term = f"%{filters.search}%"
+            stmt = stmt.where(
+                or_(
+                    EntryModel.title.ilike(search_term),
+                    EntryModel.summary.ilike(search_term),
+                )
+            )
+
+        if filters.keywords:
+            kw_conditions = []
+            for kw in filters.keywords:
+                kw_clean = kw.strip()
+                if kw_clean:
+                    pattern = f"%{kw_clean}%"
+                    kw_conditions.append(EntryModel.title.ilike(pattern))
+                    kw_conditions.append(EntryModel.summary.ilike(pattern))
+            if kw_conditions:
+                stmt = stmt.where(or_(*kw_conditions))
+
+        analysis_joined = False
+
+        watchlist_rules = filters.watchlist_rules
+        if watchlist_rules:
+            rule_clauses = []
+            needs_analysis = any(
+                getattr(r, "min_threat_velocity", 0) > 0 for r in watchlist_rules
+            )
+            if needs_analysis and not analysis_joined:
+                stmt = stmt.outerjoin(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+                analysis_joined = True
+
+            for rule in watchlist_rules:
+                if not getattr(rule, "enabled", True):
+                    continue
+                rule_subclauses = []
+
+                kw_conditions = []
+                for kw in rule.keywords:
+                    kw_clean = kw.strip()
+                    if kw_clean:
+                        pat = f"%{kw_clean}%"
+                        kw_conditions.append(EntryModel.title.ilike(pat))
+                        kw_conditions.append(EntryModel.summary.ilike(pat))
+                        kw_conditions.append(EntryModel.tags.like(f"%{kw_clean}%"))
+                if kw_conditions:
+                    rule_subclauses.append(or_(*kw_conditions))
+
+                if rule.categories:
+                    cat_vals = [
+                        c.value if hasattr(c, "value") else str(c)
+                        for c in rule.categories
+                    ]
+                    rule_subclauses.append(EntryModel.category.in_(cat_vals))
+
+                if getattr(rule, "min_threat_velocity", 0) > 0:
+                    rule_subclauses.append(
+                        AnalysisModelDB.threat_velocity >= rule.min_threat_velocity
+                    )
+
+                if rule_subclauses:
+                    rule_clauses.append(and_(*rule_subclauses))
+
+            if rule_clauses:
+                stmt = stmt.where(or_(*rule_clauses))
+            else:
+                stmt = stmt.where(false())
+
+        if filters.pre_cve_only:
+            if not analysis_joined:
+                stmt = stmt.join(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+                analysis_joined = True
+            stmt = stmt.where(AnalysisModelDB.is_pre_cve_warning.is_(True))
+
+        if filters.high_velocity_only:
+            if not analysis_joined:
+                stmt = stmt.join(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+                analysis_joined = True
+            stmt = stmt.where(AnalysisModelDB.threat_velocity >= 70)
+
+        if filters.analyzed_only:
+            if not analysis_joined:
+                stmt = stmt.join(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+                analysis_joined = True
+            stmt = stmt.where(AnalysisModelDB.entry_id.is_not(None))
+
+        if filters.unanalyzed_only:
+            if not analysis_joined:
+                stmt = stmt.outerjoin(
+                    AnalysisModelDB, EntryModel.id == AnalysisModelDB.entry_id
+                )
+                analysis_joined = True
+            stmt = stmt.where(AnalysisModelDB.entry_id.is_(None))
+
+        if getattr(filters, "important_only", False):
+            stmt = stmt.where(json_any_bool_true_clause("entries.metadata_json"))
+
+        if getattr(filters, "user_saved_only", False):
+            stmt = stmt.where(
+                or_(
+                    EntryModel.is_user_saved.is_(True),
+                    json_bool_true_clause("entries.metadata_json", "is_user_saved"),
+                )
+            )
+
+        source_joined = False
+
+        if filters.region and filters.region != "all":
+            reg = filters.region.lower()
+            if not source_joined:
+                stmt = stmt.join(SourceModel, EntryModel.source_id == SourceModel.id)
+                source_joined = True
+
+            if reg in ("china", "cn"):
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like('%"region": "china"%'),
+                        SourceModel.config.like('%"country": "CN"%'),
+                        SourceModel.config.like('%"country": "HK"%'),
+                        EntryModel.extra_metadata.like('%"region": "china"%'),
+                        EntryModel.extra_metadata.like('%"country": "CN"%'),
+                        EntryModel.extra_metadata.like('%"country": "HK"%'),
+                    )
+                )
+            elif reg in ("india", "south_asia", "in"):
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like('%"region": "south_asia"%'),
+                        SourceModel.config.like('%"country": "IN"%'),
+                    )
+                )
+            elif reg in ("middle_east", "me", "il", "ae"):
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like('%"region": "middle_east"%'),
+                        SourceModel.config.like('%"country": "IL"%'),
+                        SourceModel.config.like('%"country": "AE"%'),
+                    )
+                )
+            elif reg in ("nordic", "fi", "se"):
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like('%"region": "nordic"%'),
+                        SourceModel.config.like('%"country": "FI"%'),
+                        SourceModel.config.like('%"country": "SE"%'),
+                    )
+                )
+            elif reg in ("europe", "eu"):
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like('%"region": "europe"%'),
+                        SourceModel.config.like('%"country": "EU"%'),
+                        SourceModel.config.like('%"country": "GB"%'),
+                        SourceModel.config.like('%"country": "DE"%'),
+                        SourceModel.config.like('%"country": "FR"%'),
+                        SourceModel.config.like('%"country": "NL"%'),
+                        SourceModel.config.like('%"country": "CH"%'),
+                    )
+                )
+            elif reg in ("north_america", "na", "us", "ca"):
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like('%"region": "north_america"%'),
+                        SourceModel.config.like('%"country": "US"%'),
+                        SourceModel.config.like('%"country": "CA"%'),
+                    )
+                )
+            elif reg in ("apac", "asia_pacific"):
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like('%"region": "apac"%'),
+                        SourceModel.config.like('%"country": "JP"%'),
+                        SourceModel.config.like('%"country": "KR"%'),
+                        SourceModel.config.like('%"country": "TW"%'),
+                        SourceModel.config.like('%"country": "SG"%'),
+                        SourceModel.config.like('%"country": "AU"%'),
+                    )
+                )
+            else:
+                clean_reg = re.sub(r"[^a-zA-Z0-9_\-]", "", filters.region.lower())
+                if clean_reg:
+                    stmt = stmt.where(
+                        or_(
+                            SourceModel.config.like(f'%"region": "{clean_reg}"%'),
+                            EntryModel.extra_metadata.like(
+                                f'%"region": "{clean_reg}"%'
+                            ),
+                        )
+                    )
+
+        if filters.country and filters.country != "all":
+            clean_country = re.sub(r"[^a-zA-Z0-9_\-]", "", filters.country.upper())
+            if clean_country:
+                if not source_joined:
+                    stmt = stmt.join(
+                        SourceModel, EntryModel.source_id == SourceModel.id
+                    )
+                    source_joined = True
+                stmt = stmt.where(
+                    or_(
+                        SourceModel.config.like(f'%"country": "{clean_country}"%'),
+                        EntryModel.extra_metadata.like(
+                            f'%"country": "{clean_country}"%'
+                        ),
+                    )
+                )
+
+        if filters.archetype and filters.archetype != "all":
+            clean_arch = re.sub(r"[^a-zA-Z0-9_\-]", "", filters.archetype.lower())
+            if clean_arch:
+                stmt = stmt.where(
+                    EntryModel.extra_metadata.like(f'%"archetype": "{clean_arch}"%')
+                )
+
+        return stmt, analysis_joined
+
+    def _model_to_entity(self, model: EntryModel) -> Entry:
+        analysis = None
+        if "analysis" in model.__dict__ and model.analysis is not None:
+            analysis = Analysis(
+                id=_str_to_uuid(model.analysis.id),
+                entry_id=_str_to_uuid(model.analysis.entry_id),
+                attack_vector=model.analysis.attack_vector,
+                risk_assessment=model.analysis.risk_assessment,
+                mitigation=model.analysis.mitigation,
+                threat_velocity=model.analysis.threat_velocity,
+                severity_index=model.analysis.severity_index,
+                blast_radius_score=model.analysis.blast_radius_score,
+                affected_ecosystem=model.analysis.affected_ecosystem or [],
+                is_pre_cve_warning=model.analysis.is_pre_cve_warning,
+                attack_archetype=model.analysis.attack_archetype,
+                weaponization_potential=model.analysis.weaponization_potential,
+                mitre_attack_id=getattr(model.analysis, "mitre_attack_id", None),
+                mitre_technique=getattr(model.analysis, "mitre_technique", None),
+                model=AnalysisModel(model.analysis.model)
+                if model.analysis.model in [m.value for m in AnalysisModel]
+                else AnalysisModel.HEURISTIC,
+                confidence=model.analysis.confidence,
+                decision_brief=getattr(model.analysis, "decision_brief", None),
+                created_at=model.analysis.created_at,
+                updated_at=model.analysis.updated_at,
+            )
+
+        try:
+            category_enum = Category(model.category)
+        except ValueError:
+            category_enum = Category.AI_TECH
+
+        entities_list: list[AIEntity] = []
+        if "entities" in model.__dict__ and model.entities:
+            for ent_m in model.entities:
+                try:
+                    e_type = EntityType(ent_m.entity_type)
+                except ValueError:
+                    e_type = EntityType.MODEL
+                entities_list.append(
+                    AIEntity(
+                        id=_str_to_uuid(ent_m.id),
+                        entry_id=_str_to_uuid(ent_m.entry_id),
+                        entity_type=e_type,
+                        name=ent_m.name,
+                        display_name=ent_m.display_name,
+                        metric_value=ent_m.metric_value,
+                        context=ent_m.context,
+                        confidence=ent_m.confidence,
+                        created_at=ent_m.created_at,
+                    )
+                )
+
+        meta = dict(model.extra_metadata or {})
+        for _flag in ("is_important", "is_saved", "is_pinned", "is_user_saved"):
+            if _flag in meta and not isinstance(meta[_flag], bool):
+                meta[_flag] = bool(meta[_flag])
+
+        return Entry(
+            id=_str_to_uuid(model.id),
+            source_id=_str_to_uuid(model.source_id),
+            title=model.title,
+            url=model.url,
+            content_hash=model.content_hash,
+            summary=model.summary,
+            published_at=model.published_at,
+            fetched_at=model.fetched_at,
+            first_seen_at=getattr(model, "first_seen_at", None) or model.fetched_at,
+            category=category_enum,
+            tags=model.tags or [],
+            metadata=meta,
+            created_at=model.created_at,
+            updated_at=model.updated_at,
+            analysis=analysis,
+            is_purged=bool(getattr(model, "is_purged", False)),
+            purged_at=getattr(model, "purged_at", None),
+            is_user_saved=bool(
+                getattr(model, "is_user_saved", False)
+                or (model.extra_metadata or {}).get("is_user_saved", False)
+            ),
+            entities=entities_list,
+        )

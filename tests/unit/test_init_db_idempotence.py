@@ -138,3 +138,31 @@ async def test_fts5_technical_tokenchars_indexing(tmp_path):
 
     await mgr.close()
 
+
+@pytest.mark.asyncio
+async def test_init_db_logs_and_raises_on_fts5_corruption(tmp_path):
+    """init_db must log structured errors and raise on real FTS5 corruption instead of swallowing."""
+    import sqlite3
+    from unittest.mock import patch
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from ai_security_monitor.infrastructure.database import connection as conn_mod
+
+    test_db = tmp_path / "test_fts_corrupt.db"
+    # Pre-seed an incompatible view named 'entries_fts' so FTS5 table teardown/creation fails
+    conn = sqlite3.connect(str(test_db))
+    conn.execute("CREATE VIEW entries_fts AS SELECT 1 AS broken;")
+    conn.commit()
+    conn.close()
+
+    mgr = DatabaseManager(url=f"sqlite+aiosqlite:///{test_db}")
+    try:
+        with patch.object(conn_mod.logger, "error") as mock_err:
+            with pytest.raises(SQLAlchemyError):
+                await mgr.init_db()
+        assert mock_err.called
+        assert "FTS5 initialization failed" in str(mock_err.call_args.args[0])
+    finally:
+        await mgr.close()
+
