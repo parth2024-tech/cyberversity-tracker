@@ -451,3 +451,371 @@ async def test_operator_trust_and_source_endpoints_auth_and_reels_cursor_bound(
             assert body["next_cursor"] is None
             assert body["items"][0]["trust_status"] == "pass"
             assert body["items"][0]["corroboration_status"] == "primary_tier1"
+
+
+@pytest.mark.asyncio
+async def test_safe_http_response_json_and_fixed_api_redirect_handling():
+    """SafeHTTPResponse.json() decodes JSON and fixed-API fetchers follow 3xx via safe_get."""
+    from ai_security_monitor.core.safe_http import (
+        SafeHTTPResponse,
+        follow_redirect_safe,
+    )
+    from ai_security_monitor.infrastructure.fetchers.github_org_fetcher import (
+        GitHubOrgFetcher,
+    )
+    from ai_security_monitor.infrastructure.fetchers.github_trending_fetcher import (
+        GitHubTrendingFetcher,
+    )
+    from ai_security_monitor.infrastructure.fetchers.huggingface_china_fetcher import (
+        HuggingFaceChinaFetcher,
+    )
+    from ai_security_monitor.infrastructure.fetchers.modelscope_fetcher import (
+        ModelScopeFetcher,
+    )
+
+    sample_resp = SafeHTTPResponse(
+        status_code=200,
+        content=b'[{"name": "vllm"}]',
+        headers={"Content-Type": "application/json"},
+        url="https://api.github.com/organizations/123/repos",
+        pinned_ip="140.82.121.6",
+    )
+    assert sample_resp.json() == [{"name": "vllm"}]
+
+    # Relative Location preserves query parameters from resp.url
+    redirect_307 = httpx.Response(
+        status_code=307,
+        headers={"Location": "/v2/repos?sort=pushed"},
+        request=httpx.Request("GET", "https://api.github.com/orgs/test/repos?per_page=10"),
+    )
+    with patch(
+        "ai_security_monitor.core.safe_http.safe_get",
+        new_callable=AsyncMock,
+        return_value=sample_resp,
+    ) as mock_sg:
+        followed = await follow_redirect_safe(
+            redirect_307,
+            "https://api.github.com/orgs/test/repos",
+            headers={"Accept": "application/json"},
+        )
+        assert followed is sample_resp
+        assert (
+            mock_sg.call_args.args[0] == "https://api.github.com/v2/repos?sort=pushed"
+        )
+
+    # GitHubOrgFetcher handles 301 redirect and parses SafeHTTPResponse.json()
+    src_gh = Source(
+        name="GitHub Org Test",
+        category=Category.AI_MODELS,
+        type=SourceType.GITHUB_ORG,
+        url="https://github.com/testorg",
+        config={"org": "testorg"},
+    )
+    gh_fetcher = GitHubOrgFetcher(src_gh)
+    gh_301 = httpx.Response(
+        status_code=301,
+        headers={"Location": "https://api.github.com/organizations/999/repos"},
+        request=httpx.Request("GET", "https://api.github.com/orgs/testorg/repos"),
+    )
+    with (
+        patch.object(httpx.AsyncClient, "get", new_callable=AsyncMock, return_value=gh_301),
+        patch(
+            "ai_security_monitor.core.safe_http.safe_get",
+            new_callable=AsyncMock,
+            return_value=SafeHTTPResponse(
+                status_code=200,
+                content=b'[{"name": "renamed-repo", "html_url": "https://github.com/neworg/renamed-repo"}]',
+                headers={"Content-Type": "application/json"},
+                url="https://api.github.com/organizations/999/repos",
+                pinned_ip="140.82.121.6",
+            ),
+        ),
+    ):
+        gh_items = await gh_fetcher._fetch_raw()
+        assert len(gh_items) == 1
+        assert gh_items[0]["name"] == "renamed-repo"
+
+    # GitHubTrendingFetcher API fallback follows 302 redirect via safe_get
+    src_gt = Source(
+        name="GitHub Trending Test",
+        category=Category.GITHUB_TRENDING,
+        type=SourceType.GITHUB_TRENDING,
+        url="https://github.com/trending",
+        config={"filter_mode": "any"},
+    )
+    gt_fetcher = GitHubTrendingFetcher(src_gt)
+    gt_302 = httpx.Response(
+        status_code=302,
+        headers={"Location": "https://api.github.com/search/repositories?q=ai"},
+        request=httpx.Request("GET", "https://api.github.com/search/repositories"),
+    )
+    with (
+        patch.object(httpx.AsyncClient, "get", new_callable=AsyncMock, return_value=gt_302),
+        patch(
+            "ai_security_monitor.core.safe_http.safe_get",
+            new_callable=AsyncMock,
+            return_value=SafeHTTPResponse(
+                status_code=200,
+                content=b'{"items": [{"full_name": "org/ai-tool", "html_url": "https://github.com/org/ai-tool", "description": "Fast AI tool", "language": "Python", "stargazers_count": 500, "forks_count": 20, "topics": ["ai"]}]}',
+                headers={"Content-Type": "application/json"},
+                url="https://api.github.com/search/repositories?q=ai",
+                pinned_ip="140.82.121.6",
+            ),
+        ),
+    ):
+        gt_items = await gt_fetcher._fetch_raw_api()
+        assert len(gt_items) == 1
+        assert gt_items[0]["metadata"]["repo_name"] == "org/ai-tool"
+
+    # ModelScopeFetcher follows 302 redirect via safe_get
+    src_ms = Source(
+        name="ModelScope Test",
+        category=Category.AI_MODELS,
+        type=SourceType.MODELSCOPE,
+        url="https://modelscope.cn/models",
+    )
+    ms_fetcher = ModelScopeFetcher(src_ms)
+    ms_302 = httpx.Response(
+        status_code=302,
+        headers={"Location": "https://modelscope.cn/openapi/v1/models?page_size=15"},
+        request=httpx.Request("GET", "https://modelscope.cn/openapi/v1/models"),
+    )
+    with (
+        patch.object(httpx.AsyncClient, "get", new_callable=AsyncMock, return_value=ms_302),
+        patch(
+            "ai_security_monitor.core.safe_http.safe_get",
+            new_callable=AsyncMock,
+            return_value=SafeHTTPResponse(
+                status_code=200,
+                content=b'{"data": {"models": [{"id": "qwen/Qwen3-8B", "display_name": "Qwen3-8B"}]}}',
+                headers={"Content-Type": "application/json"},
+                url="https://modelscope.cn/openapi/v1/models?page_size=15",
+                pinned_ip="47.246.1.1",
+            ),
+        ),
+    ):
+        ms_items = await ms_fetcher._fetch_raw()
+        assert len(ms_items) == 1
+        assert ms_items[0]["id"] == "qwen/Qwen3-8B"
+
+    # HuggingFaceChinaFetcher fallback handles direct HTTP 200 without redirect
+    src_hf = Source(
+        name="HF China Rename Test",
+        category=Category.AI_MODELS,
+        type=SourceType.HUGGINGFACE_TRENDING,
+        url="https://huggingface.co/models",
+        config={"author": "THUDM"},
+    )
+    hf_fetcher = HuggingFaceChinaFetcher(src_hf)
+    hf_empty = httpx.Response(
+        status_code=200,
+        content=b"[]",
+        request=httpx.Request("GET", "https://huggingface.co/api/models"),
+    )
+    hf_fallback = httpx.Response(
+        status_code=200,
+        content=b'[{"id": "zai-org/GLM-4-9B"}]',
+        request=httpx.Request("GET", "https://huggingface.co/api/models"),
+    )
+    with patch.object(
+        httpx.AsyncClient,
+        "get",
+        new_callable=AsyncMock,
+        side_effect=[hf_empty, hf_fallback],
+    ):
+        hf_items = await hf_fetcher._fetch_raw()
+        assert len(hf_items) == 1
+        assert hf_items[0]["id"] == "zai-org/GLM-4-9B"
+
+
+@pytest.mark.asyncio
+async def test_entry_repository_chronological_clamp_prevents_future_spam_pinning(
+    tmp_path,
+):
+    """EntryRepository.list orders by MIN(published_at, first_seen_at) while preserving raw published_at."""
+    from ai_security_monitor.domain.repositories import EntryFilters, PaginationParams
+
+    db_file = tmp_path / "test_chrono_clamp.db"
+    manager = DatabaseManager(url=f"sqlite+aiosqlite:///{db_file}")
+    await manager.init_db()
+
+    try:
+        async with manager.session_factory() as session:
+            src_repo = SQLAlchemySourceRepository(session)
+            ent_repo = SQLAlchemyEntryRepository(session)
+
+            src = Source(
+                name="Chrono Test Source",
+                category=Category.AI_TECH,
+                type=SourceType.RSS,
+                url="https://chrono.example.com/rss",
+                trust_tier=2,
+            )
+            await src_repo.add(src)
+
+            now = datetime(2027, 1, 2, 12, 0, 0, tzinfo=UTC)
+            future_pub = now + timedelta(days=7)
+            ist = timezone(timedelta(hours=5, minutes=30))
+            ist_pub = (now - timedelta(minutes=20)).astimezone(ist)
+
+            spam_future = await ent_repo.add(
+                Entry(
+                    source_id=src.id,
+                    title="Future-dated spam attempting slot #1 pin",
+                    url="https://chrono.example.com/future-spam",
+                    content_hash="h-future-spam",
+                    summary="Claims to be published 7 days in the future.",
+                    published_at=future_pub,
+                    fetched_at=now - timedelta(hours=3),
+                    first_seen_at=now - timedelta(hours=3),
+                    category=Category.AI_TECH,
+                )
+            )
+            normal_older = await ent_repo.add(
+                Entry(
+                    source_id=src.id,
+                    title="Legit older AI release",
+                    url="https://chrono.example.com/older",
+                    content_hash="h-older",
+                    summary="Legitimate entry published 1 hour ago.",
+                    published_at=now - timedelta(hours=1),
+                    fetched_at=now - timedelta(hours=1),
+                    first_seen_at=now - timedelta(hours=1),
+                    category=Category.AI_TECH,
+                )
+            )
+            ist_newest = await ent_repo.add(
+                Entry(
+                    source_id=src.id,
+                    title="IST +05:30 valid local feed entry",
+                    url="https://chrono.example.com/ist-newest",
+                    content_hash="h-ist-newest",
+                    summary="Published 20 minutes ago in IST (+05:30).",
+                    published_at=ist_pub,
+                    fetched_at=now - timedelta(minutes=15),
+                    first_seen_at=now - timedelta(minutes=15),
+                    category=Category.AI_TECH,
+                )
+            )
+            await session.commit()
+
+            for sort_mode in ("recent", "top", "published"):
+                ordered = await ent_repo.list(
+                    filters=EntryFilters(sort_by=sort_mode),
+                    pagination=PaginationParams(limit=10, offset=0),
+                )
+                assert [e.id for e in ordered] == [
+                    ist_newest.id,
+                    normal_older.id,
+                    spam_future.id,
+                ], f"Unexpected order for sort_by={sort_mode}"
+
+            # Raw published_at is preserved intact (never mutated on disk)
+            reloaded_future = await ent_repo.get(spam_future.id)
+            assert reloaded_future is not None
+            assert reloaded_future.published_at == future_pub.replace(tzinfo=None)
+    finally:
+        await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_reels_loads_trust_audit_in_single_batched_query_no_n_plus_one(tmp_path):
+    """Reels API enriches page cards from ingestion_trust_audit in ONE batched IN(...) query."""
+    from contextlib import asynccontextmanager
+
+    from sqlalchemy import event
+
+    db_file = tmp_path / "test_reels_batch_audit.db"
+    manager = DatabaseManager(url=f"sqlite+aiosqlite:///{db_file}")
+    await manager.init_db()
+    svc = IngestionTrustService()
+
+    audit_sql_statements: list[str] = []
+
+    @event.listens_for(manager.engine.sync_engine, "before_cursor_execute")
+    def _track_sql(conn, cursor, statement, parameters, context, executemany):
+        if "ingestion_trust_audit" in statement.lower() and statement.lstrip().upper().startswith(
+            "SELECT"
+        ):
+            audit_sql_statements.append(statement)
+
+    try:
+        serialized: list[dict] = []
+        async with manager.session_factory() as session:
+            src_repo = SQLAlchemySourceRepository(session)
+            ent_repo = SQLAlchemyEntryRepository(session)
+
+            src = Source(
+                name="Batched Audit Wire",
+                category=Category.AI_TECH,
+                type=SourceType.RSS,
+                url="https://batch-wire.example.com/rss",
+                trust_tier=1,
+            )
+            await src_repo.add(src)
+
+            now = datetime.now(UTC)
+            for i in range(6):
+                ent = await ent_repo.add(
+                    Entry(
+                        source_id=src.id,
+                        title=f"AI Open-Weights Runtime Benchmark #{i}",
+                        url=f"https://batch-wire.example.com/item-{i}",
+                        content_hash=f"h-batch-{i}",
+                        summary="Open-weights transformer inference runtime speedup.",
+                        published_at=now - timedelta(minutes=i),
+                        first_seen_at=now - timedelta(minutes=i),
+                        category=Category.AI_TECH,
+                    )
+                )
+                ev = svc.evaluate_entry(ent, src)
+                await svc.upsert_audit(session, ev)
+                serialized.append(
+                    {
+                        "id": str(ent.id),
+                        "title": ent.title,
+                        "summary": ent.summary,
+                        "url": ent.url,
+                        "source_name": src.name,
+                        "category": "ai_tech",
+                        "published_at": ent.published_at.isoformat(),
+                        "metadata": {},
+                    }
+                )
+            await session.commit()
+
+        @asynccontextmanager
+        async def _fake_uow(*args, **kwargs):
+            async with manager.session() as s:
+                uow_obj = type("UOW", (), {"session": s})()
+                yield uow_obj
+
+        audit_sql_statements.clear()
+        app = create_app()
+        with (
+            patch(
+                "ai_security_monitor.presentation.api.routers.reels.query_serialized_entries",
+                new_callable=AsyncMock,
+                return_value=(serialized, len(serialized)),
+            ),
+            patch(
+                "ai_security_monitor.presentation.api.routers.reels.SqlAlchemyUnitOfWork",
+                side_effect=_fake_uow,
+            ),
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                resp = await client.get("/api/reels?mode=all&limit=10")
+
+        assert resp.status_code == 200
+        payload = resp.json()
+        assert len(payload["items"]) == 6
+        assert all(item["trust_status"] == "pass" for item in payload["items"])
+        assert all(
+            item["corroboration_status"] == "primary_tier1" for item in payload["items"]
+        )
+        assert len(audit_sql_statements) == 1
+        assert " in (" in audit_sql_statements[0].lower()
+    finally:
+        await manager.close()

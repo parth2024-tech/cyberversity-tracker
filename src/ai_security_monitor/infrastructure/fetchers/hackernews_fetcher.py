@@ -8,6 +8,7 @@ import httpx
 
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import follow_redirect_safe
 from ai_security_monitor.domain.entities import Entry
 from ai_security_monitor.domain.value_objects import ContentHash
 from ai_security_monitor.infrastructure.fetchers.base import (
@@ -71,6 +72,9 @@ class HackerNewsFetcher(BaseFetcher):
                         "numericFilters": f"created_at_i>{cutoff_ts}",
                     }
                     response = await client.get(base_url, params=params)
+                    response = await follow_redirect_safe(  # type: ignore[assignment]
+                        response, base_url, headers=headers, timeout=self.timeout
+                    )
                     if response.status_code != 200:
                         continue
                     data = response.json()

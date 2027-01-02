@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import re
 import socket
 import zlib
@@ -161,6 +162,10 @@ class SafeHTTPResponse:
             return self.content.decode(charset, errors="replace")
         except LookupError:
             return self.content.decode("utf-8", errors="replace")
+
+    def json(self, **kwargs: Any) -> Any:
+        """Decode response body as JSON (drop-in parity with httpx.Response)."""
+        return json.loads(self.content, **kwargs)
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
@@ -717,7 +722,7 @@ async def safe_get(
 
 
 async def follow_redirect_safe(
-    resp: httpx.Response,
+    resp: httpx.Response | SafeHTTPResponse,
     base_url: str,
     *,
     headers: Mapping[str, str] | None = None,
@@ -729,5 +734,10 @@ async def follow_redirect_safe(
     location = resp.headers.get("location")
     if not location:
         return resp
-    next_url = urljoin(base_url, location.strip())
+    try:
+        resp_url = str(resp.url)
+    except RuntimeError:
+        resp_url = ""
+    effective_base = resp_url or base_url
+    next_url = urljoin(effective_base, location.strip())
     return await safe_get(next_url, headers=headers, timeout=timeout)

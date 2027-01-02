@@ -16,6 +16,7 @@ import httpx
 
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import follow_redirect_safe
 from ai_security_monitor.domain.entities import Category, Entry, Source
 from ai_security_monitor.domain.value_objects import ContentHash
 from ai_security_monitor.infrastructure.fetchers.base import (
@@ -87,6 +88,9 @@ class ModelScopeFetcher(BaseFetcher):
             trust_env=False,
         ) as client:
             resp = await client.get(self.BASE_URL, params=params)
+            resp = await follow_redirect_safe(  # type: ignore[assignment]
+                resp, self.BASE_URL, headers=headers, timeout=self.timeout or 25.0
+            )
             resp.raise_for_status()
             data = resp.json()
 

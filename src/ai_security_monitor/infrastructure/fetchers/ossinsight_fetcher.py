@@ -13,6 +13,7 @@ import httpx
 
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import follow_redirect_safe
 from ai_security_monitor.domain.entities import Category, Entry, SourceType
 from ai_security_monitor.domain.value_objects import ContentHash
 from ai_security_monitor.infrastructure.fetchers.base import (
@@ -82,12 +83,13 @@ class OSSInsightFetcher(BaseFetcher):
         all_rows: list[dict[str, Any]] = []
         seen_repos: set[str] = set()
 
+        oss_headers = {
+            "User-Agent": settings.fetch.user_agent,
+            "Accept": "application/json",
+        }
         async with httpx.AsyncClient(
             timeout=self.timeout,
-            headers={
-                "User-Agent": settings.fetch.user_agent,
-                "Accept": "application/json",
-            },
+            headers=oss_headers,
             follow_redirects=False,
             trust_env=False,
         ) as client:
@@ -95,6 +97,12 @@ class OSSInsightFetcher(BaseFetcher):
                 try:
                     params = {"period": period, "language": lang}
                     resp = await client.get(self.BASE_URL, params=params)
+                    resp = await follow_redirect_safe(  # type: ignore[assignment]
+                        resp,
+                        self.BASE_URL,
+                        headers=oss_headers,
+                        timeout=self.timeout,
+                    )
                     if resp.status_code != 200:
                         logger.warning(
                             f"OSS Insight API returned status {resp.status_code} for {lang}"

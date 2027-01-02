@@ -17,6 +17,7 @@ import httpx
 from bs4 import BeautifulSoup
 
 from ai_security_monitor.core.logging import get_logger
+from ai_security_monitor.core.safe_http import follow_redirect_safe
 from ai_security_monitor.domain.entities import Entry, Source
 from ai_security_monitor.domain.value_objects import ContentHash
 from ai_security_monitor.infrastructure.fetchers.base import (
@@ -420,6 +421,9 @@ class GitHubTrendingFetcher(BaseFetcher):
                     response = await client.get(
                         url, params=scrape_params if scrape_params else None
                     )
+                    response = await follow_redirect_safe(  # type: ignore[assignment]
+                        response, url, headers=headers, timeout=self.timeout or 25.0
+                    )
                     if response.status_code != 200:
                         continue
                     soup = BeautifulSoup(response.content, "html.parser")
@@ -601,11 +605,17 @@ class GitHubTrendingFetcher(BaseFetcher):
             trust_env=False,
         ) as client:
             response = await client.get(url, params=params)
+            response = await follow_redirect_safe(  # type: ignore[assignment]
+                response, url, headers=headers, timeout=self.timeout or 25.0
+            )
             if response.status_code != 200:
                 # Fallback query: relax to just topic + language + stars
                 params["q"] = f"stars:>200 {lang_filter}({topic_filter})"
                 params["sort"] = "updated"
                 response = await client.get(url, params=params)
+                response = await follow_redirect_safe(  # type: ignore[assignment]
+                    response, url, headers=headers, timeout=self.timeout or 25.0
+                )
                 if response.status_code != 200:
                     response.raise_for_status()
 

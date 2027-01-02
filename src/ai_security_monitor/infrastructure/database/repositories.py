@@ -81,6 +81,12 @@ def _str_to_uuid(str_val: str) -> UUID:
     return UUID(str_val)
 
 
+def _normalize_utc_dt(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.astimezone(UTC) if dt.tzinfo is not None else dt
+
+
 class SQLAlchemyEntryRepository(EntryRepository):
     """SQLAlchemy implementation of EntryRepository."""
 
@@ -100,9 +106,13 @@ class SQLAlchemyEntryRepository(EntryRepository):
             url=entry.url,
             content_hash=entry.content_hash,
             summary=entry.summary,
-            published_at=entry.published_at,
-            fetched_at=entry.fetched_at,
-            first_seen_at=entry.first_seen_at or entry.fetched_at or datetime.now(UTC),
+            published_at=_normalize_utc_dt(entry.published_at) or datetime.now(UTC),
+            fetched_at=_normalize_utc_dt(entry.fetched_at) or datetime.now(UTC),
+            first_seen_at=(
+                _normalize_utc_dt(entry.first_seen_at)
+                or _normalize_utc_dt(entry.fetched_at)
+                or datetime.now(UTC)
+            ),
             category=entry.category.value,
             tags=entry.tags,
             extra_metadata=entry.metadata,
@@ -160,6 +170,8 @@ class SQLAlchemyEntryRepository(EntryRepository):
             stmt = stmt.where(EntryModel.is_purged.is_(False))
 
         effective_pub_expr = case(
+            (EntryModel.published_at.is_(None), EntryModel.first_seen_at),
+            (EntryModel.first_seen_at.is_(None), EntryModel.published_at),
             (
                 EntryModel.published_at < EntryModel.first_seen_at,
                 EntryModel.published_at,
