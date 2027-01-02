@@ -78,7 +78,6 @@ dev = [
     "httpx>=0.27",
     "ruff>=0.4",
     "mypy>=1.10",
-    "black>=24.3",
     "pre-commit>=3.7",
     "types-requests>=2.31",
     "types-pyyaml>=6.0",
@@ -133,12 +132,6 @@ python_functions = ["test_*"]
 addopts = ["--strict-markers", "--strict-config", "-ra"]
 filterwarnings = ["ignore::DeprecationWarning"]
 
-[tool.black]
-line-length = 100
-target-version = ["py312"]
-include = '\.pyi?$'
-exclude = '''/(\.venv|\.git|__pycache__|htmlcov|\.ruff_cache|\.mypy_cache)/'''
-
 [tool.coverage.run]
 source = ["src/ai_security_monitor"]
 omit = ["tests/*", "src/ai_security_monitor/presentation/*"]
@@ -161,4 +154,4 @@ migrate = "alembic upgrade head"
 makemigrations = "alembic revision --autogenerate -m"
 test = "pytest"
 lint = "ruff check . && mypy src"
-format = "ruff format . && black ."
+format = "ruff format ."

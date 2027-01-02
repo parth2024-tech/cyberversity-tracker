@@ -7,8 +7,10 @@ from __future__ import annotations
 import os
 
 # Guarantee that automated test sessions use an isolated throwaway SQLite DB
-# and never mutate a developer's real local database or production state.
-TEST_DATA_DIR = "/tmp/aetherguard_test_data"
+# per worker/process and never mutate a developer's real local database or production state.
+_worker_id = os.environ.get("PYTEST_XDIST_WORKER", "").strip()
+_run_scope = _worker_id if _worker_id else f"pid_{os.getpid()}"
+TEST_DATA_DIR = f"/tmp/aetherguard_test_data/{_run_scope}"
 os.environ["DATA_DIR"] = TEST_DATA_DIR
 os.environ["DATABASE__URL"] = f"sqlite+aiosqlite:///{TEST_DATA_DIR}/monitor.db"
 os.environ["DB_URL"] = f"sqlite+aiosqlite:///{TEST_DATA_DIR}/monitor.db"
@@ -130,6 +132,14 @@ def pytest_sessionstart(session: pytest.Session) -> None:
         await db_manager.close()
 
     asyncio.run(_init_clean_db())
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Clean up per-worker temporary test directory after session completes."""
+    import shutil
+
+    if TEST_DATA_DIR.startswith("/tmp/aetherguard_test_data/"):
+        shutil.rmtree(TEST_DATA_DIR, ignore_errors=True)
 
 
 @pytest_asyncio.fixture

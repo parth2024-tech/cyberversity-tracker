@@ -12,13 +12,18 @@ Environment="PYTHONPATH=/home/thor/Desktop/ai-security-monitor/src"
 Environment="PORT=8080"
 Environment="API_PORT=8080"
 Environment="SCHEDULER_ENABLED=true"
+Environment="MALLOC_ARENA_MAX=2"
+Environment="OMP_NUM_THREADS=1"
+Environment="ORT_INTRA_OP_NUM_THREADS=1"
+Environment="TOKENIZERS_PARALLELISM=false"
+Environment="PYTHONUNBUFFERED=1"
 
-# Laptop Resource Shield: Keep background monitoring ultra-lightweight
+# Local 15 GiB Host Shield: Keep background monitoring lightweight without swap thrashing
 Nice=15
 CPUSchedulingPolicy=other
 CPUQuota=30%
-MemoryHigh=300M
-MemoryMax=450M
+MemoryHigh=700M
+MemoryMax=1G
 IOWeight=100
 
 [Install]

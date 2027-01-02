@@ -9,6 +9,7 @@ Verifies Defect Ledger D1:
 from __future__ import annotations
 
 import hashlib
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -56,7 +57,7 @@ def test_dev_database_completely_untouched():
         assert initial_hash is not None
 
         # Verify test db is separate
-        test_db_file = Path("/tmp/aetherguard_test_data/monitor.db")
+        test_db_file = Path(os.environ.get("DATA_DIR", "/tmp/aetherguard_test_data")) / "monitor.db"
         if test_db_file.exists():
             # If both exist, test db can mutate while dev db stays immutable
             assert dev_db.resolve() != test_db_file.resolve()

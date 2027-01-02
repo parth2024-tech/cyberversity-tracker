@@ -49,6 +49,7 @@ class TelegramChatOpsService:
         self._polling_task: asyncio.Task | None = None
         self._polling_active = False
         self._last_update_id = 0
+        self._background_tasks: set[asyncio.Task[Any]] = set()
 
     @property
     def delivery(self) -> TelegramDelivery:
@@ -228,11 +229,13 @@ class TelegramChatOpsService:
                 )
 
             # Launch analysis in non-blocking task with fresh UnitOfWork
-            asyncio.create_task(
+            task = asyncio.create_task(
                 self._run_deep_triage_background(
                     entry_id, chat_id, message_id, original_text
                 )
             )
+            self._background_tasks.add(task)
+            task.add_done_callback(self._background_tasks.discard)
 
             return {
                 "status": "enqueued",
@@ -508,6 +511,13 @@ class TelegramChatOpsService:
 
         logger.info("Telegram ChatOps long-polling loop terminated.")
 
+    async def drain_background_tasks(self) -> None:
+        """Await any in-flight background triage tasks cleanly."""
+        if self._background_tasks:
+            await asyncio.gather(
+                *list(self._background_tasks), return_exceptions=True
+            )
+
     async def stop_polling(self) -> None:
         """Cleanly terminate long-polling loop."""
         self._polling_active = False
@@ -517,6 +527,7 @@ class TelegramChatOpsService:
                 await self._polling_task
             except asyncio.CancelledError:
                 pass
+        await self.drain_background_tasks()
 
 
 # Global singleton instance

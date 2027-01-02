@@ -9,6 +9,8 @@ services:
         value: "3.12.0"
       - key: ENVIRONMENT
         value: "production"
+      - key: USE_LIGHTWEIGHT_EMBEDDINGS
+        value: "true"
       - key: DATA_DIR
         value: "/data"
       - key: ADMIN_API_KEY

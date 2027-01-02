@@ -23,11 +23,20 @@ from ai_security_monitor.domain.entities import Analysis, Category, Entry
 from ai_security_monitor.infrastructure.analyzers.embedding_service import (
     EmbeddingService,
 )
+from ai_security_monitor.infrastructure.database.connection import db_manager
 from ai_security_monitor.infrastructure.delivery.telegram_delivery import (
     TelegramDelivery,
     build_entry_inline_keyboard,
 )
 from ai_security_monitor.presentation.api.main import create_app
+
+
+@pytest.fixture(autouse=True)
+async def _dispose_db_manager_after_test():
+    """Dispose any global db_manager connections opened inside an async test before loop teardown."""
+    yield
+    if db_manager._engine is not None:
+        await db_manager.close()
 
 
 @pytest.fixture
@@ -459,8 +468,8 @@ async def test_telegram_deep_triage_immediate_answer_and_background_worker(
             text="🔍 Running Deep Analysis via Ollama...",
         )
 
-        # Allow background task to complete
-        await asyncio.sleep(0.05)
+        # Wait deterministically for background deep triage task before loop teardown
+        await service.drain_background_tasks()
 
         # Verify in-place edit was called with decision brief verdict
         assert mock_delivery.edit_message_text.called

@@ -31,7 +31,10 @@ class TestSourcesReconciliation:
             session = session_factory()
             return SqlAlchemyUnitOfWork(session=session)
 
-        return uow_factory
+        try:
+            yield uow_factory
+        finally:
+            await engine.dispose()
 
     @pytest.mark.asyncio
     async def test_reconciliation_soft_deactivates_orphaned_sources(
