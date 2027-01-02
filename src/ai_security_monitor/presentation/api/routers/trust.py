@@ -22,7 +22,9 @@ from ai_security_monitor.application.services.ingestion_trust_service import (
 from ai_security_monitor.config.settings import settings
 from ai_security_monitor.core.auth import require_admin_auth
 from ai_security_monitor.infrastructure.database.models import (
+    EntryModel,
     IngestionTrustAuditModel,
+    SourceModel,
 )
 from ai_security_monitor.infrastructure.database.unit_of_work import (
     SqlAlchemyUnitOfWork,
@@ -54,7 +56,17 @@ async def list_shadow_audit(
 ) -> dict[str, Any]:
     """List filterable shadow-mode trust audit rows plus calibration summary stats."""
     async with SqlAlchemyUnitOfWork() as uow:
-        stmt = select(IngestionTrustAuditModel)
+        stmt = (
+            select(
+                IngestionTrustAuditModel,
+                EntryModel.title,
+                EntryModel.url,
+                SourceModel.name,
+                SourceModel.trust_tier,
+            )
+            .outerjoin(EntryModel, EntryModel.id == IngestionTrustAuditModel.entry_id)
+            .outerjoin(SourceModel, SourceModel.id == IngestionTrustAuditModel.source_id)
+        )
         count_stmt = select(func.count(IngestionTrustAuditModel.id))
 
         if shadow_action is not None:
@@ -81,16 +93,12 @@ async def list_shadow_audit(
 
         total = int((await uow.session.execute(count_stmt)).scalar() or 0)
         rows = (
-            (
-                await uow.session.execute(
-                    stmt.order_by(IngestionTrustAuditModel.evaluated_at.desc())
-                    .limit(limit)
-                    .offset(offset)
-                )
+            await uow.session.execute(
+                stmt.order_by(IngestionTrustAuditModel.evaluated_at.desc())
+                .limit(limit)
+                .offset(offset)
             )
-            .scalars()
-            .all()
-        )
+        ).all()
 
         # Calibration summary stats across all audit rows
         action_rows = (
@@ -101,24 +109,91 @@ async def list_shadow_audit(
                 ).group_by(IngestionTrustAuditModel.shadow_action)
             )
         ).all()
+        corrob_rows = (
+            await uow.session.execute(
+                select(
+                    IngestionTrustAuditModel.corroboration_status,
+                    func.count(IngestionTrustAuditModel.id),
+                ).group_by(IngestionTrustAuditModel.corroboration_status)
+            )
+        ).all()
+        label_rows = (
+            await uow.session.execute(
+                select(
+                    IngestionTrustAuditModel.operator_label,
+                    func.count(IngestionTrustAuditModel.id),
+                ).group_by(IngestionTrustAuditModel.operator_label)
+            )
+        ).all()
         source_rows = (
             await uow.session.execute(
                 select(
                     IngestionTrustAuditModel.source_id,
+                    SourceModel.name,
+                    SourceModel.trust_tier,
                     IngestionTrustAuditModel.shadow_action,
                     func.count(IngestionTrustAuditModel.id),
-                ).group_by(
+                )
+                .outerjoin(
+                    SourceModel, SourceModel.id == IngestionTrustAuditModel.source_id
+                )
+                .group_by(
                     IngestionTrustAuditModel.source_id,
+                    SourceModel.name,
+                    SourceModel.trust_tier,
                     IngestionTrustAuditModel.shadow_action,
                 )
             )
         ).all()
 
     by_action: dict[str, int] = {str(a): int(c) for a, c in action_rows}
+    by_corroboration: dict[str, int] = {str(k): int(c) for k, c in corrob_rows}
+    by_label: dict[str, int] = {}
+    unlabeled_count = 0
+    labeled_count = 0
+    for lbl, cnt in label_rows:
+        n = int(cnt)
+        if lbl is None:
+            unlabeled_count += n
+        else:
+            labeled_count += n
+            by_label[str(lbl)] = n
+
     by_source: dict[str, dict[str, int]] = {}
-    for sid, action, cnt in source_rows:
-        bucket = by_source.setdefault(str(sid), {})
-        bucket[str(action)] = int(cnt)
+    source_meta: dict[str, dict[str, Any]] = {}
+    for sid, sname, stier, action, cnt in source_rows:
+        sid_str = str(sid)
+        n = int(cnt)
+        bucket = by_source.setdefault(sid_str, {})
+        bucket[str(action)] = n
+        meta = source_meta.setdefault(
+            sid_str,
+            {
+                "source_id": sid_str,
+                "source_name": str(sname) if sname else sid_str,
+                "trust_tier": int(stier) if stier in (1, 2, 3) else 2,
+                "pass": 0,
+                "would_review": 0,
+                "would_drop": 0,
+                "total": 0,
+            },
+        )
+        if str(action) in ("pass", "would_review", "would_drop"):
+            meta[str(action)] += n
+        meta["total"] += n
+
+    top_flagged_sources = sorted(
+        (
+            {
+                **m,
+                "flagged_count": m["would_review"] + m["would_drop"],
+            }
+            for m in source_meta.values()
+            if (m["would_review"] + m["would_drop"]) > 0
+        ),
+        key=lambda m: (m["would_drop"], m["would_review"], m["total"]),
+        reverse=True,
+    )[:8]
 
     return {
         "enforcement_enabled": bool(
@@ -131,7 +206,13 @@ async def list_shadow_audit(
             {
                 "id": r.id,
                 "entry_id": r.entry_id,
+                "entry_title": entry_title,
+                "entry_url": entry_url,
                 "source_id": r.source_id,
+                "source_name": source_name,
+                "source_trust_tier": (
+                    int(source_tier) if source_tier in (1, 2, 3) else 2
+                ),
                 "url_hash": r.url_hash,
                 "shadow_spam_score": r.shadow_spam_score,
                 "feature_vector_json": r.feature_vector_json,
@@ -144,11 +225,17 @@ async def list_shadow_audit(
                     r.reevaluated_at.isoformat() if r.reevaluated_at else None
                 ),
             }
-            for r in rows
+            for r, entry_title, entry_url, source_name, source_tier in rows
         ],
         "summary": {
+            "total_evaluated": sum(by_action.values()),
+            "labeled_count": labeled_count,
+            "unlabeled_count": unlabeled_count,
             "by_action": by_action,
+            "by_corroboration": by_corroboration,
+            "by_label": by_label,
             "by_source": by_source,
+            "top_flagged_sources": top_flagged_sources,
         },
     }
 

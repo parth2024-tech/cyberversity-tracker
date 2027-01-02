@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Shadow Trust Calibration | AetherGuard AI Radar</title>
+  <meta name="description" content="Operator shadow-mode trust calibration console for labeling telemetry entries and managing source quarantine overrides.">
+  <meta name="theme-color" content="#050811">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="manifest" href="/manifest.json">
+  <script src="/js/vendor/lucide.min.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --void: #050811;
+      --surface: #0b101d;
+      --surface-elevated: #101729;
+      --border: rgba(255, 255, 255, 0.10);
+      --border-strong: rgba(255, 255, 255, 0.18);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --cyan: #22d3ee;
+      --green: #10b981;
+      --amber: #f59e0b;
+      --rose: #fb7185;
+      --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      --font-mono: 'JetBrains Mono', 'Fira Code', ui-monospace, SFMono-Regular, monospace;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background-color: var(--void);
+      color: var(--text);
+      font-family: var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+      line-height: 1.5;
+    }
+
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 8px;
+      z-index: 100;
+      background: var(--cyan);
+      color: #030712;
+      font-weight: 700;
+      padding: 8px 14px;
+      border-radius: 6px;
+      text-decoration: none;
+    }
+    .skip-link:focus { left: 12px; }
+
+    :where(a, button, input, select):focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(5, 8, 17, 0.92);
+      backdrop-filter: blur(16px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .topbar-brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+
+    .nav-link {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.04);
+      color: #cbd5e1;
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 600;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .nav-link:hover {
+      background: rgba(34, 211, 238, 0.10);
+      border-color: rgba(34, 211, 238, 0.40);
+      color: #ffffff;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .mode-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 4px 10px;
+      border-radius: 5px;
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      background: rgba(16, 185, 129, 0.12);
+      color: var(--green);
+      text-transform: uppercase;
+    }
+    .mode-pill.enforced {
+      border-color: rgba(251, 113, 133, 0.45);
+      background: rgba(251, 113, 133, 0.14);
+      color: var(--rose);
+    }
+
+    .token-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .token-label {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .input-ctrl, .select-ctrl {
+      min-height: 36px;
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      color: var(--text);
+      padding: 6px 10px;
+      font-size: 13px;
+      font-family: var(--font-mono);
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 6px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-elevated);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { background: #19233c; border-color: rgba(34, 211, 238, 0.45); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: rgba(34, 211, 238, 0.16);
+      border-color: rgba(34, 211, 238, 0.45);
+      color: var(--cyan);
+    }
+    .btn-primary:hover { background: rgba(34, 211, 238, 0.25); color: #ffffff; }
+
+    .page-shell {
+      max-width: 1400px;
+      margin: 0 auto;
+      padding: 18px 20px 40px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .status-banner {
+      display: none;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface-elevated);
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .status-banner.visible { display: block; }
+    .status-banner.error {
+      border-color: rgba(251, 113, 133, 0.5);
+      background: rgba(251, 113, 133, 0.12);
+      color: #fecdd3;
+    }
+    .status-banner.ok {
+      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.12);
+      color: #a7f3d0;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 12px;
+    }
+
+    .metric-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .metric-title {
+      margin: 0;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+    .metric-value {
+      font-family: var(--font-mono);
+      font-size: 22px;
+      font-weight: 700;
+      color: #ffffff;
+    }
+    .metric-sub {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .workspace-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 360px;
+      gap: 18px;
+      align-items: start;
+    }
+    @media (max-width: 1024px) {
+      .workspace-grid { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 10px;
+    }
+    .panel-header h2 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+    }
+
+    .filters-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      gap: 12px;
+    }
+    .filter-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .filter-field label {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .checkbox-field {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--border-strong);
+      border-radius: 6px;
+      background: var(--surface-elevated);
+      font-size: 12px;
+      font-family: var(--font-mono);
+      cursor: pointer;
+    }
+
+    .shortcut-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .kbd {
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 1px 5px;
+      color: #e2e8f0;
+    }
+
+    .flagged-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .queue-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .audit-card {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-left: 3px solid transparent;
+      border-radius: 8px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .audit-card.active {
+      border-color: rgba(34, 211, 238, 0.5);
+      border-left-color: var(--cyan);
+      background: #131c33;
+    }
+
+    .badge-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.05);
+      color: #cbd5e1;
+    }
+    .badge-cyan { background: rgba(34, 211, 238, 0.12); color: var(--cyan); border-color: rgba(34, 211, 238, 0.35); }
+    .badge-green { background: rgba(16, 185, 129, 0.12); color: var(--green); border-color: rgba(16, 185, 129, 0.35); }
+    .badge-amber { background: rgba(245, 158, 11, 0.14); color: var(--amber); border-color: rgba(245, 158, 11, 0.35); }
+    .badge-rose { background: rgba(251, 113, 133, 0.14); color: var(--rose); border-color: rgba(251, 113, 133, 0.35); }
+
+    .item-headline {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      color: #f8fafc;
+    }
+    .item-headline a {
+      color: inherit;
+      text-decoration: none;
+    }
+    .item-headline a:hover { color: var(--cyan); text-decoration: underline; }
+
+    .feature-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .feature-chip {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      background: rgba(5, 8, 17, 0.65);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 2px 7px;
+    }
+
+    .label-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-top: 6px;
+      border-top: 1px solid var(--border);
+    }
+
+    .label-btn.selected-legit { background: rgba(16, 185, 129, 0.22); border-color: var(--green); color: #a7f3d0; }
+    .label-btn.selected-true_spam { background: rgba(251, 113, 133, 0.22); border-color: var(--rose); color: #fecdd3; }
+    .label-btn.selected-false_claim { background: rgba(245, 158, 11, 0.22); border-color: var(--amber); color: #fde68a; }
+    .label-btn.selected-false_positive { background: rgba(34, 211, 238, 0.22); border-color: var(--cyan); color: #cffafe; }
+
+    .source-card {
+      background: var(--surface-elevated);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .source-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: #f8fafc;
+      margin: 0;
+    }
+    .source-reason {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--muted);
+      margin: 0;
+      word-break: break-word;
+    }
+    .source-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .pagination-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--muted);
+    }
+
+    .empty-state {
+      padding: 24px;
+      text-align: center;
+      font-family: var(--font-mono);
+      font-size: 13px;
+      color: var(--muted);
+      border: 1px dashed var(--border-strong);
+      border-radius: 8px;
+    }
+  </style>
+</head>
+<body>
+  <a href="#calibration-main" class="skip-link">Skip to calibration queue</a>
+
+  <header class="topbar">
+    <div class="topbar-brand">
+      <nav aria-label="Primary" style="display:flex; gap:8px; align-items:center;">
+        <a href="/" class="nav-link">
+          <i data-lucide="arrow-left" class="w-4 h-4"></i>
+          <span>Radar</span>
+        </a>
+        <a href="/reels" class="nav-link">
+          <i data-lucide="layers" class="w-4 h-4"></i>
+          <span>Reels</span>
+        </a>
+      </nav>
+      <h1>Shadow Trust Calibration</h1>
+      <span id="enforcement-pill" class="mode-pill">Shadow Mode: 0 Drops</span>
+    </div>
+
+    <form id="token-form" class="token-bar">
+      <label for="admin-token-input" class="token-label">Admin Bearer Token</label>
+      <input
+        id="admin-token-input"
+        type="password"
+        class="input-ctrl"
+        placeholder="Paste admin key"
+        autocomplete="off"
+      >
+      <button type="submit" class="btn btn-primary">Connect</button>
+      <button type="button" id="btn-clear-token" class="btn">Clear</button>
+    </form>
+  </header>
+
+  <main id="calibration-main" tabindex="-1" class="page-shell">
+    <div id="status-banner" class="status-banner" role="status" aria-live="polite"></div>
+
+    <section aria-label="Shadow Trust Summary Metrics" class="metrics-grid">
+      <article class="metric-card">
+        <h2 class="metric-title">Evaluated Entries</h2>
+        <div id="metric-total" class="metric-value">--</div>
+        <div id="metric-actions-sub" class="metric-sub">pass: -- | review: -- | drop: --</div>
+      </article>
+      <article class="metric-card">
+        <h2 class="metric-title">Calibration Progress</h2>
+        <div id="metric-labeled" class="metric-value">--</div>
+        <div id="metric-labeled-sub" class="metric-sub">unlabeled: --</div>
+      </article>
+      <article class="metric-card">
+        <h2 class="metric-title">Corroboration</h2>
+        <div id="metric-corrob-main" class="metric-value">--</div>
+        <div id="metric-corrob-sub" class="metric-sub">tier1: -- | corrob: -- | single: --</div>
+      </article>
+      <article class="metric-card">
+        <h2 class="metric-title">Top Flagged Sources</h2>
+        <div id="top-flagged-list" class="flagged-chips">
+          <span class="badge">Awaiting load</span>
+        </div>
+      </article>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="panel" aria-label="Shadow Audit Labeling Queue">
+        <div class="panel-header">
+          <h2>Labeling Queue</h2>
+          <div class="shortcut-legend">
+            <span><span class="kbd">J</span>/<span class="kbd">K</span> Next/Prev</span>
+            <span><span class="kbd">1</span> Legit</span>
+            <span><span class="kbd">2</span> True Spam</span>
+            <span><span class="kbd">3</span> False Claim</span>
+            <span><span class="kbd">4</span> False Positive</span>
+          </div>
+        </div>
+
+        <div class="filters-bar">
+          <div class="filter-field">
+            <label for="filter-action">Shadow Action</label>
+            <select id="filter-action" class="select-ctrl">
+              <option value="">All Actions</option>
+              <option value="would_drop">would_drop</option>
+              <option value="would_review">would_review</option>
+              <option value="pass">pass</option>
+            </select>
+          </div>
+
+          <div class="filter-field">
+            <label for="filter-source">Source</label>
+            <select id="filter-source" class="select-ctrl" style="max-width: 260px;">
+              <option value="">All Sources</option>
+            </select>
+          </div>
+
+          <label class="checkbox-field" for="filter-unlabeled">
+            <input id="filter-unlabeled" type="checkbox" checked>
+            <span>Unlabeled only</span>
+          </label>
+
+          <button type="button" id="btn-refresh" class="btn btn-primary">
+            <i data-lucide="refresh-cw" class="w-4 h-4"></i>
+            <span>Refresh</span>
+          </button>
+        </div>
+
+        <ul id="audit-queue" class="queue-list"></ul>
+
+        <div class="pagination-row">
+          <span id="queue-range-text">Showing 0 of 0</span>
+          <div style="display:flex; gap:8px;">
+            <button type="button" id="btn-prev-page" class="btn" disabled>Previous</button>
+            <button type="button" id="btn-next-page" class="btn" disabled>Next</button>
+          </div>
+        </div>
+      </section>
+
+      <aside class="panel" aria-label="Source Overrides and Quarantine">
+        <div class="panel-header">
+          <h2>Source Overrides &amp; Quarantine</h2>
+          <span id="source-alert-count" class="badge">0 active</span>
+        </div>
+
+        <div class="filter-field">
+          <label for="override-source-select">Manage Source Override</label>
+          <div style="display:flex; gap:6px;">
+            <select id="override-source-select" class="select-ctrl" style="flex:1; min-width:0;">
+              <option value="">Select source...</option>
+            </select>
+            <button type="button" id="btn-allowlist-selected" class="btn btn-primary">Allowlist</button>
+          </div>
+        </div>
+
+        <div id="source-overrides-list" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="empty-state">No quarantined or overridden sources.</div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <script src="/js/trust.js?v=1"></script>
+</body>
+</html>

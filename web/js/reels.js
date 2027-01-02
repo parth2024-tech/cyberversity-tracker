@@ -201,6 +201,23 @@ const ReelsDeck = (() => {
     return 'badge-cyan';
   }
 
+  function corroborationMeta(status) {
+    if (status === 'primary_tier1') return { label: 'Primary', cls: 'badge-cyan' };
+    if (status === 'corroborated') return { label: 'Corroborated', cls: 'badge-green' };
+    if (status === 'single_source_unverified') return { label: 'Single-Source', cls: 'badge-muted' };
+    return null;
+  }
+
+  function hydrateCorroborationPills(rootEl) {
+    if (!rootEl) return;
+    rootEl.querySelectorAll('.js-corrob-pill[data-corrob-status]').forEach((el) => {
+      const meta = corroborationMeta(el.dataset.corrobStatus);
+      if (meta) {
+        el.textContent = meta.label;
+      }
+    });
+  }
+
   function renderCard(card, index) {
     const isSaved = Boolean(card.is_saved);
     const badgeColor = badgeClassForCategory(card.category);
@@ -225,6 +242,11 @@ const ReelsDeck = (() => {
 
     const starsHtml = card.stars
       ? `<span class="badge-chip badge-cyan">★ ${Number(card.stars).toLocaleString()}</span>`
+      : '';
+
+    const corrobMeta = corroborationMeta(card.corroboration_status);
+    const corrobBadgeHtml = corrobMeta
+      ? `<span class="badge-chip ${corrobMeta.cls} js-corrob-pill" data-corrob-status="${escapeHtml(card.corroboration_status)}"></span>`
       : '';
 
     const showSummary = card.summary && !(card.bullets || []).some((b) => card.summary.startsWith(b.slice(0, 35)));
@@ -255,6 +277,7 @@ const ReelsDeck = (() => {
                 <span class="badge-chip ${badgeColor}">${escapeHtml(card.verification_badge)}</span>
                 ${starsHtml}
                 ${langBadgeHtml}
+                ${corrobBadgeHtml}
               </div>
               <span class="source-meta-text">${escapeHtml(card.source_name)} · ${escapeHtml(card.time_ago)}</span>
             </header>
@@ -426,6 +449,7 @@ const ReelsDeck = (() => {
         const cardsHtml = newCards.map((c, i) => renderCard(c, i)).join('');
         const endHtml = !state.hasMore || (newCards.length === 0 && !state.hasMore) ? renderEndCard() : '';
         scroller.innerHTML = cardsHtml + endHtml;
+        hydrateCorroborationPills(scroller);
         scroller.scrollTo({ top: 0, behavior: 'instant' });
       } else {
         const startIndex = state.items.length;
@@ -437,6 +461,7 @@ const ReelsDeck = (() => {
         const cardsHtml = newCards.map((c, i) => renderCard(c, startIndex + i)).join('');
         const endHtml = !state.hasMore ? renderEndCard() : '';
         scroller.insertAdjacentHTML('beforeend', cardsHtml + endHtml);
+        hydrateCorroborationPills(scroller);
       }
 
       updateProgressCounter();

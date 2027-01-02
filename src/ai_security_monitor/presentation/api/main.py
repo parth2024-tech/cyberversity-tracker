@@ -401,6 +401,16 @@ def create_app() -> FastAPI:
                 os.path.join(web_dir, "index.html"), media_type="text/html"
             )
 
+        @app.get("/trust", include_in_schema=False)
+        @app.get("/trust/", include_in_schema=False)
+        async def serve_trust():
+            trust_path = os.path.join(web_dir, "trust.html")
+            if os.path.exists(trust_path):
+                return FileResponse(trust_path, media_type="text/html")
+            return FileResponse(
+                os.path.join(web_dir, "index.html"), media_type="text/html"
+            )
+
         @app.get("/privacy", include_in_schema=False)
         @app.get("/privacy/", include_in_schema=False)
         async def serve_privacy():

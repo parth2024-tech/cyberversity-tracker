@@ -819,3 +819,175 @@ async def test_reels_loads_trust_audit_in_single_batched_query_no_n_plus_one(tmp
         assert " in (" in audit_sql_statements[0].lower()
     finally:
         await manager.close()
+
+
+@pytest.mark.asyncio
+async def test_trust_ui_route_and_enriched_shadow_audit_and_source_controls(
+    tmp_path, monkeypatch
+):
+    """Verify /trust route, enriched /api/trust/shadow-audit summary, labeling, and source overrides."""
+    from contextlib import asynccontextmanager
+
+    monkeypatch.setattr(settings.api, "admin_api_key", "phase3-trust-ui-key")
+    db_file = tmp_path / "test_trust_ui.db"
+    manager = DatabaseManager(url=f"sqlite+aiosqlite:///{db_file}")
+    await manager.init_db()
+    svc = IngestionTrustService()
+
+    try:
+        async with manager.session_factory() as session:
+            src_repo = SQLAlchemySourceRepository(session)
+            ent_repo = SQLAlchemyEntryRepository(session)
+
+            src = Source(
+                name="Quarantined Mirror Feed",
+                category=Category.AI_TECH,
+                type=SourceType.RSS,
+                url="https://flagged-feed.example.com/rss",
+                trust_tier=3,
+                is_quarantined=True,
+                consecutive_failures=4,
+                quarantine_reason="Repeated HTTP 503",
+            )
+            await src_repo.add(src)
+
+            ent = await ent_repo.add(
+                Entry(
+                    source_id=src.id,
+                    title="Buy this domain",
+                    url="https://sedoparking.com/sample-test",
+                    content_hash="h-trust-ui-1",
+                    summary="This domain is for sale. Related searches sponsored.",
+                    published_at=datetime.now(UTC),
+                    category=Category.AI_TECH,
+                )
+            )
+            ev = svc.evaluate_entry(ent, src)
+            assert ev.shadow_action == "would_drop"
+            await svc.upsert_audit(session, ev)
+            await session.commit()
+
+        @asynccontextmanager
+        async def _fake_uow(write: bool = False):
+            if write:
+                async with manager.write_transaction() as s:
+                    yield type(
+                        "UOW",
+                        (),
+                        {
+                            "session": s,
+                            "sources": SQLAlchemySourceRepository(s),
+                            "entries": SQLAlchemyEntryRepository(s),
+                            "commit": s.commit,
+                        },
+                    )()
+            else:
+                async with manager.session() as s:
+                    yield type(
+                        "UOW",
+                        (),
+                        {
+                            "session": s,
+                            "sources": SQLAlchemySourceRepository(s),
+                            "entries": SQLAlchemyEntryRepository(s),
+                            "commit": s.commit,
+                        },
+                    )()
+
+        from ai_security_monitor.infrastructure.cache import response_cache
+
+        response_cache.invalidate_prefix("sources_")
+        app = create_app()
+        bearer_headers = {"Authorization": "Bearer phase3-trust-ui-key"}
+
+        with (
+            patch(
+                "ai_security_monitor.presentation.api.routers.trust.SqlAlchemyUnitOfWork",
+                side_effect=_fake_uow,
+            ),
+            patch(
+                "ai_security_monitor.presentation.api.routers.sources.SqlAlchemyUnitOfWork",
+                side_effect=_fake_uow,
+            ),
+        ):
+            async with AsyncClient(
+                transport=ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                # 1. /trust HTML shell route
+                page_resp = await client.get("/trust")
+                assert page_resp.status_code == 200
+                assert "Shadow Trust Calibration" in page_resp.text
+                assert "/js/trust.js" in page_resp.text
+                assert "onclick=" not in page_resp.text
+
+                # 2. Enriched GET /api/trust/shadow-audit with Bearer auth
+                audit_resp = await client.get(
+                    "/api/trust/shadow-audit?unlabeled_only=true",
+                    headers=bearer_headers,
+                )
+                assert audit_resp.status_code == 200
+                data = audit_resp.json()
+                assert data["enforcement_enabled"] is False
+                assert data["total"] == 1
+                item = data["items"][0]
+                assert item["entry_title"] == "Buy this domain"
+                assert item["entry_url"] == "https://sedoparking.com/sample-test"
+                assert item["source_name"] == "Quarantined Mirror Feed"
+                assert item["source_trust_tier"] == 3
+                summary = data["summary"]
+                assert summary["total_evaluated"] == 1
+                assert summary["unlabeled_count"] == 1
+                assert summary["labeled_count"] == 0
+                assert summary["by_corroboration"]["single_source_unverified"] == 1
+                assert summary["top_flagged_sources"][0]["source_id"] == str(src.id)
+
+                # 3. Operator label mutation updates calibration progress
+                lbl_resp = await client.post(
+                    f"/api/trust/shadow-audit/{ent.id}/label",
+                    json={"operator_label": "true_spam"},
+                    headers=bearer_headers,
+                )
+                assert lbl_resp.status_code == 200
+                assert lbl_resp.json()["operator_label"] == "true_spam"
+
+                after_lbl = await client.get(
+                    "/api/trust/shadow-audit?unlabeled_only=true",
+                    headers=bearer_headers,
+                )
+                assert after_lbl.status_code == 200
+                assert after_lbl.json()["total"] == 0
+                assert after_lbl.json()["summary"]["labeled_count"] == 1
+                assert after_lbl.json()["summary"]["by_label"]["true_spam"] == 1
+
+                # 4. GET /api/sources exposes quarantine & override fields + mutations work
+                src_list = await client.get("/api/sources?all_sources=true")
+                assert src_list.status_code == 200
+                s_item = src_list.json()["sources"][0]
+                assert s_item["is_quarantined"] is True
+                assert s_item["trust_tier"] == 3
+                assert s_item["quarantine_reason"] == "Repeated HTTP 503"
+
+                rel_resp = await client.post(
+                    f"/api/sources/{src.id}/quarantine/release",
+                    headers=bearer_headers,
+                )
+                assert rel_resp.status_code == 200
+                assert rel_resp.json()["is_quarantined"] is False
+
+                ov_resp = await client.post(
+                    f"/api/sources/{src.id}/trust-override",
+                    json={"trust_override": "allowlist"},
+                    headers=bearer_headers,
+                )
+                assert ov_resp.status_code == 200
+                assert ov_resp.json()["trust_override"] == "allowlist"
+
+                clr_resp = await client.post(
+                    f"/api/sources/{src.id}/trust-override",
+                    json={"trust_override": None},
+                    headers=bearer_headers,
+                )
+                assert clr_resp.status_code == 200
+                assert clr_resp.json()["trust_override"] is None
+    finally:
+        await manager.close()

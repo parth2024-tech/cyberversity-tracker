@@ -3,7 +3,7 @@
  * Provides offline caching, App Shell resiliency, and background fetch support.
  */
 
-const CACHE_NAME = 'aetherguard-pwa-v10';
+const CACHE_NAME = 'aetherguard-pwa-v11';
 const API_CACHE_NAME = 'aetherguard-api-v1';
 const MAX_API_CACHE_ENTRIES = 50;
 const PRECACHE_ASSETS = [
@@ -13,6 +13,9 @@ const PRECACHE_ASSETS = [
   '/reels',
   '/reels.html',
   '/js/reels.js',
+  '/trust',
+  '/trust.html',
+  '/js/trust.js',
   '/js/vendor/tailwindcss.js',
   '/js/vendor/lucide.min.js',
   '/privacy',
@@ -79,6 +82,11 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Authenticated operator trust APIs: always network-only (never store in CacheStorage)
+  if (url.pathname.startsWith('/api/trust/')) {
+    return;
+  }
+
   // API Requests: Network-first with cache fallback
   if (url.pathname.startsWith('/api/')) {
     event.respondWith(
@@ -120,8 +128,11 @@ self.addEventListener('fetch', (event) => {
     request.destination === 'document' ||
     url.pathname === '/reels' ||
     url.pathname === '/reels/' ||
+    url.pathname === '/trust' ||
+    url.pathname === '/trust/' ||
     url.pathname.endsWith('.html') ||
-    url.pathname === '/js/reels.js';
+    url.pathname === '/js/reels.js' ||
+    url.pathname === '/js/trust.js';
 
   if (isHtmlOrReelsAsset) {
     event.respondWith(

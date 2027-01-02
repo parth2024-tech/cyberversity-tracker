@@ -58,6 +58,16 @@ async def list_sources(all_sources: bool = True):
                         "type": s.type.value,
                         "url": s.url,
                         "enabled": s.enabled,
+                        "is_quarantined": bool(s.is_quarantined),
+                        "consecutive_failures": int(s.consecutive_failures or 0),
+                        "quarantined_at": s.quarantined_at.isoformat()
+                        if s.quarantined_at
+                        else None,
+                        "quarantine_reason": s.quarantine_reason,
+                        "trust_tier": int(s.trust_tier)
+                        if s.trust_tier in (1, 2, 3)
+                        else 2,
+                        "trust_override": s.trust_override,
                         "rate_limit_seconds": s.rate_limit_seconds,
                         "last_fetched_at": s.last_fetched_at.isoformat()
                         if s.last_fetched_at

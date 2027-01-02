@@ -405,6 +405,15 @@ def test_csp_and_frontend_xss_guards_present() -> None:
     assert "function safeUrl(" in reels_js
     assert "onclick=" not in reels_js
 
+    trust_html = (REPO_ROOT / "web/trust.html").read_text()
+    assert "onclick=" not in trust_html
+    trust_js = (REPO_ROOT / "web/js/trust.js").read_text()
+    assert "function safeUrl(" in trust_js
+    assert "function escapeHtml(" in trust_js
+    assert "sessionStorage" in trust_js
+    assert "localStorage" not in trust_js
+    assert "onclick=" not in trust_js
+
 
 def test_llm_schemas_enforce_strict_bounds_and_ignore_extra_keys() -> None:
     with pytest.raises(ValidationError):
